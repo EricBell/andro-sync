@@ -1,6 +1,6 @@
 # Syncing-Gallery: handoff
 
-Written 2026-12-23, after PR #22 (Recently deleted) was merged. `master` is at `e9a93cd`. Read `CLAUDE.md` first: it holds the architecture rules, the data contract and the milestone plan. This file records what has happened since, what is verified, and what comes next.
+Written 2026-12-23, after PR #27 (Milestone 5) was merged. `master` is at `b95eb05`. All five milestones in `CLAUDE.md` are built. Read `CLAUDE.md` first: it holds the architecture rules, the data contract and the milestone plan. This file records what has happened since, what is verified, and what comes next.
 
 ## What the app is
 
@@ -28,8 +28,10 @@ A native Android gallery (Kotlin, Compose, Material 3) for one person's phone an
 | 16 | Check NAS (re-upload files missing from the NAS) | merged; same informal confirmation, not checked in detail on the real QNAP |
 | 19 | Milestone 4: delete and move-to-folder, multi-select, offline edits (PR #20) | merged, installed on the phone; the owner deleted a photo and saw it was not in the NAS trash because its folder was not synced, which led to the not-synced warning in the delete dialog |
 | 21 | Recently deleted: restore from the NAS trash (PR #22) | merged, installed on the phone; **not yet confirmed on the real NAS** |
+| 24 | NAS out of space: recognise it and alert the user (PR #25) | merged, installed on the phone; **not confirmed against the real QNAP** (it may not answer HTTP 507 when full) |
+| 26 | Milestone 5: sync status pill and sync log screen (PR #27) | merged, installed on the phone; not yet checked in use |
 
-No issues are open. Next in the plan: **Milestone 5** (sync status pill, sync log screen, folding in the small messages that exist today). No issue has been drafted yet.
+No issues are open and no implementation is planned. The milestone plan in `CLAUDE.md` is finished; what remains is the owner's acceptance checks and the small follow-ups listed under "Suggested next steps".
 
 ## How to build and test
 
@@ -38,7 +40,7 @@ This machine (WSL, set up 2026-12-23) differs from the earlier one:
 ```bash
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64   # apt openjdk-21-jdk
 export ANDROID_HOME=$HOME/Android/sdk                  # platform 37.2, build-tools 37.0.0, platform-tools
-./gradlew assembleDebug testDebugUnitTest              # 222 tests, all passing at handoff
+./gradlew assembleDebug testDebugUnitTest              # 239 tests, all passing at handoff
 ./gradlew installDebug                                 # add ANDROID_SERIAL=<id> when two devices are attached
 ./gradlew --stop                                       # run after builds; memory is tight (about 7.8 GB)
 ```
@@ -63,6 +65,8 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 - **`DeleteFuse`**: more than 10 deletes, or more than 10% of the selected library, holds the whole delete batch and shows a confirmation dialog. The rest of the sync still runs. Deletes the user confirmed inside the app (`MediaEntity.userDeleted`) are treated as already approved and skip the fuse; deletes from the other device and files that vanish outside the app still go through it.
 - **`SyncEngine`**: one run at a time. Steps: reachability, local scan, manifest, plan, fuse, execute (state saved after every action), commit manifest (re-read, merge, write, verify). The first sync against a NAS never deletes (`lastSyncMillis == null`). It also has `listDeleted` and `restore` (below).
 - **`SyncController`**: owns state; triggers are app start (throttled to once a minute), pull-to-refresh, an edit in the app, and `SyncWorker`. A connection lost mid-run is `Interrupted`, shown as "Sync paused after X of Y. It will continue when your phone is on Wi-Fi", and a Wi-Fi-only `SyncWorker` finishes it. If a sync is already running when the user edits, the edit waits for the next trigger.
+- **NAS full** (`NasError.InsufficientStorage`, `SyncOutcome.NasFull`, `SyncState.NasFull`): HTTP 507 on an upload stops the run at the first refusal, saves the index for what finished, and leaves the rest `PENDING_UPLOAD`. A full NAS that also refuses the index write is reported as full too. The user sees the status pill, a "Your NAS is full" notification (channel "Sync problems"), and `SyncWorker` does not retry. Nothing is deleted.
+- **Status pill and sync log** (`SyncPills`, `SyncLog`, `SyncLogScreen`): a one-line pill at the top of the Pictures tab maps every `SyncState` to text and colour; the last result (time, skipped count, not-backed-up count) is stored in DataStore (`NasSettingsStore.lastSync`) so it is right after a restart. Tapping it, or Menu > Sync log, opens a read-only log (newest first, "Problems only" filter, Copy). The log keeps the last 500 entries in `filesDir/sync-log.txt`. Before an entry is stored, `SyncController.hideSecrets` has told the log to replace the NAS URL, host, user name and password with `[hidden]`; values under 4 characters are not hidden.
 - **Foreground service** (`SyncForegroundService`, `SyncNotifications`): a "Syncing photos" notification with progress plus CPU and Wi-Fi locks, so locking the screen does not stop a sync. The first sync asks for notification permission once.
 - **Check NAS** (`verifyNas` in the engine, Menu card): lists the NAS (`NasClient.listFiles`, `NasListing` parser), re-uploads files that are gone from the NAS but still on the phone, reports files missing everywhere, and counts unknown NAS files. It never deletes or trashes anything.
 - **Delete and move in the app** (`GalleryRepository.deleteItems`, `confirmDeleted`, `moveItems`; UI in the viewer's action pill and the gallery's selection bar; dialogs in `ui/gallery/EditDialogs.kt`): a delete removes the file from the phone (Android's own approval prompt when All Files access is not granted) and leaves a `PENDING_DELETE` row flagged `userDeleted`; the next sync moves the NAS copy to `.trash/`. A move changes the `MediaStore` location and queues `PENDING_MOVE`; sync sends a WebDAV `MOVE`, never re-uploading. A name clash on move gets a numeric suffix (`MoveTargets.uniqueName`). Allowed target roots (`MoveTargets.allowedRoots`): photos `DCIM/` and `Pictures/`, videos also `Movies/`. Each edit starts a sync straight away; offline it stays queued in Room.
@@ -81,17 +85,17 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 - **Identity.** A photo's id is a fast hash (size plus first and last 64 KB). The full SHA-256 is stored in the manifest and verified on download and on re-adoption. `CLAUDE.md` asks for a full hash check before every upload or delete; uploads currently re-check the fast hash and record the full one, not compare against a stored one.
 - **Moves of files other apps created** need All Files access; without it the app reports the failure and explains why. The allowed move roots for videos into `Pictures/` come from memory of Android's rules and have not been tried on a device.
 - **Restore edge case.** If the NAS accepts the file move but the manifest write then fails, the file is back on the NAS while the index still says deleted, and a second restore reports "not in the trash". There is no repair yet.
-- **Not built yet.** No undo snackbar right after a delete; no emptying or purging of the NAS trash (it only grows, by design, since that would really delete files); no sync log screen or status banner (Milestone 5; the in-memory `SyncLog` exists); the move dialog does not warn when a move leaves the sync scope.
+- **Not built yet.** No undo snackbar right after a delete; no emptying or purging of the NAS trash (it only grows, by design, since that would really delete files); the move dialog does not warn when a move leaves the sync scope.
 
 ## What is verified, and where
 
 - **Real phone and real QNAP NAS (owner-confirmed):** NAS settings and certificate pinning, test connection, folder selection, uploading a folder. The owner said "seems like it all works" after installing `ef3a12c` (before Milestone 4, informal), and later deleted a photo in the Milestone 4 build (which led to the not-synced warning). Nothing newer has been reported on.
-- **Unit tests (222, all passing):** every sync rule in `CLAUDE.md`'s test list, plus scope, Check NAS, in-app delete and move (including the fuse bypass and offline queueing), `MoveTargets`, and restore (listing, restore without upload, phone and second device download, name clash, missing from trash, renamed trash copy, offline, already restored, many at once).
+- **Unit tests (239, all passing):** every sync rule in `CLAUDE.md`'s test list, plus scope, Check NAS, in-app delete and move (including the fuse bypass and offline queueing), `MoveTargets`, restore (listing, restore without upload, phone and second device download, name clash, missing from trash, renamed trash copy, offline, already restored, many at once), the NAS-full stop and resume, the pill for every state, and the log (trim, persistence, redaction).
 - **Emulator against a stand-in WebDAV server (earlier sessions, before Milestone 4):** first sync, downloads of files added by "another device", local and remote moves, deletes through the fuse dialog and Android's own delete prompt, locking the screen mid-sync, a dropped connection mid-sync and resuming, Check NAS restoring a deleted folder.
-- **Not yet done:** the Milestone 4 and Recently deleted acceptance checks on the real NAS (delete and move in a synced folder, restore, and the result on the tablet); the Room migration 1 to 2 was run only by installing over the old app on the phone, with no detailed check of the data afterwards; the tablet layout; the worker resuming by itself without a manual refresh; Check NAS on the real QNAP in detail.
+- **Not yet done:** the NAS-full alert and the status pill and log on the real phone and NAS (does the QNAP answer 507? if not, the sync log shows the real status and `statusError` needs a mapping); the Milestone 4 and Recently deleted acceptance checks on the real NAS (delete and move in a synced folder, restore, and the result on the tablet); the Room migration 1 to 2 was run only by installing over the old app on the phone, with no detailed check of the data afterwards; the tablet layout; the worker resuming by itself without a manual refresh; Check NAS on the real QNAP in detail.
 
 ## Suggested next steps
 
 1. Owner runs the acceptance checks on the real NAS: delete and move a photo in a synced folder, open Menu > Recently deleted and restore it, and confirm the tablet follows. Report anything odd.
-2. Draft the Milestone 5 issue for approval: sync status pill (Offline, Syncing X/Y, last synced, error details), read-only sync log screen in Settings, and fold in the small messages that exist today (Paused, Check NAS result, edit messages).
-3. Small follow-ups worth an issue when wanted: an Undo button after deleting (calls restore), a warning when a move leaves the sync scope, a repair for the restore index-write edge case.
+2. Check the NAS-full alert and the pill and log in real use. If the QNAP signals "full" with a status other than 507, send the sync log line and map it in `WebDavNasClient.statusError`.
+3. Small follow-ups worth an issue when wanted: an Undo button after deleting (calls restore), a warning when a move leaves the sync scope, a repair for the restore index-write edge case, a full-hash check before upload.
