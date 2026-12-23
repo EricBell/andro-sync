@@ -113,6 +113,19 @@ fun GalleryApp(
     }
 
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+
+    // Android 13+: ask once, when the first sync starts, so the "Syncing photos" notification can be shown.
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var askedNotifications by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(syncState is SyncState.Syncing) {
+        if (syncState is SyncState.Syncing && !askedNotifications && android.os.Build.VERSION.SDK_INT >= 33 &&
+            appContext.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifications = true
+            notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     (syncState as? SyncState.AwaitingDeleteConfirmation)?.let { awaiting ->
         DeleteConfirmationDialog(
             items = awaiting.items,

@@ -111,14 +111,12 @@ class SyncEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NasStepFailure) {
-                if (e.error.isConnectivity()) {
-                    log.warn("Lost the NAS connection after $done of ${actions.size} actions; progress is saved.")
-                    run.commitQuietly()
-                    return SyncOutcome.Offline
-                }
+                if (e.error.isConnectivity()) return interrupted(run, done, actions.size)
                 run.problem("${nameOf(action)}: ${e.message}")
+                if (connectionLost(nas)) return interrupted(run, done, actions.size)
             } catch (e: Exception) {
                 run.problem("${nameOf(action)}: ${e.message ?: e.javaClass.simpleName}")
+                if (connectionLost(nas)) return interrupted(run, done, actions.size)
             }
             done++
             if (run.pendingChanges >= COMMIT_EVERY) {
@@ -131,6 +129,20 @@ class SyncEngine(
         log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
         return SyncOutcome.Completed(run.summary(), held, run.needsSystemDelete.toList())
     }
+
+    /** Keeps what finished and reports the run as cut short, so it can be resumed rather than shown as a failure. */
+    private suspend fun interrupted(run: Run, done: Int, total: Int): SyncOutcome {
+        log.warn("Lost the NAS connection after $done of $total actions; progress is saved and the rest will resume.")
+        run.commitQuietly()
+        return SyncOutcome.Interrupted(done, total)
+    }
+
+    /**
+     * After an unexplained step failure, ask the NAS whether it is still reachable. A phone that was locked often
+     * fails with an odd error rather than a clean "unreachable"; if the NAS is gone, the run was interrupted.
+     */
+    private suspend fun connectionLost(nas: NasClient): Boolean =
+        (nas.checkConnection() as? NasResult.Failure)?.error?.isConnectivity() == true
 
     /** After the user approved Android's own delete prompt for [hashes]: record them as deleted. */
     suspend fun recordLocalDeletes(hashes: Collection<String>) {

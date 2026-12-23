@@ -51,6 +51,9 @@ sealed interface SyncState {
     /** The NAS is not reachable (not on the home network). Pending changes are kept for later. */
     data object Offline : SyncState
 
+    /** The connection dropped mid-sync (for example the phone locked). Progress is saved; it resumes on Wi-Fi. */
+    data class Paused(val done: Int, val total: Int) : SyncState
+
     data class Error(val message: String) : SyncState
 
     /** The safety fuse paused these deletes. Nothing was deleted; the rest of the sync completed. */
@@ -71,6 +74,9 @@ sealed interface SyncOutcome {
     ) : SyncOutcome
 
     data object Offline : SyncOutcome
+
+    /** The connection was lost part-way through. Finished work is saved; the rest is picked up by the next run. */
+    data class Interrupted(val done: Int, val total: Int) : SyncOutcome
 
     data class Failed(val message: String) : SyncOutcome
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
@@ -19,12 +20,23 @@ import java.util.concurrent.TimeUnit
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val controller = (applicationContext as LocalGalleryApp).container.syncController
+        // Keep running with a notification so Android does not stop us part-way through a large transfer.
+        try {
+            setForeground(getForegroundInfo())
+        } catch (e: Exception) {
+            // Android refuses this when started from the background without an exemption; run as plain work.
+        }
+        // If the app's own run is still going, wait for it, then do whatever it left unfinished.
+        controller.awaitIdle()
         return when (controller.sync(automatic = false)) {
-            SyncState.Offline -> Result.retry() // not home yet; try again later
+            SyncState.Offline, is SyncState.Paused -> Result.retry() // not on Wi-Fi / home yet; try again later
             is SyncState.Error -> Result.failure()
             else -> Result.success()
         }
     }
+
+    override suspend fun getForegroundInfo() =
+        ForegroundInfo(SyncNotifications.ID, SyncNotifications.build(applicationContext, "Syncing photos", null), SyncNotifications.FOREGROUND_TYPE)
 
     companion object {
         private const val UNIQUE_NAME = "nas-sync"

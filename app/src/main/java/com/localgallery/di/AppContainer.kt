@@ -13,6 +13,7 @@ import com.localgallery.data.local.GalleryDatabase
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.sync.Hasher
 import com.localgallery.sync.SyncController
+import com.localgallery.sync.SyncForegroundService
 import com.localgallery.sync.SyncEngine
 import com.localgallery.sync.SyncLog
 import com.localgallery.sync.SyncWorker
@@ -54,6 +55,7 @@ class AppContainer(context: Context) {
             fullAccess = { Permissions.mediaAccess(appContext) == MediaAccess.FULL },
             localNetworkAllowed = { Permissions.localNetworkGranted(appContext) },
             scheduleBackgroundSync = { SyncWorker.enqueue(appContext) },
+            keepAlive = { SyncForegroundService.start(appContext) },
         )
     }
 }
