@@ -1,0 +1,337 @@
+package com.localgallery.data
+
+import com.localgallery.data.local.MediaDao
+import com.localgallery.data.local.MediaEntity
+import com.localgallery.data.local.MediaStoreSource
+import com.localgallery.data.local.MediaSyncState
+import com.localgallery.data.local.ScannedMedia
+import com.localgallery.sync.ByteArraySource
+import com.localgallery.sync.Hasher
+import com.localgallery.sync.RandomAccessSource
+import java.io.IOException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** In-memory stand-in for the Room DAO with the same visibility rules as the real query. */
+class FakeMediaDao : MediaDao {
+    val table = MutableStateFlow<Map<String, MediaEntity>>(emptyMap())
+
+    override fun observeVisible(): Flow<List<MediaEntity>> = table.map { rows ->
+        rows.values
+            .filter { it.mediaStoreId != null && !it.syncState.isDeleted }
+            .sortedWith(compareByDescending<MediaEntity> { it.dateTakenMillis }.thenBy { it.displayName })
+    }
+
+    override suspend fun getAllLinked() = table.value.values.filter { it.mediaStoreId != null }
+    override suspend fun get(hash: String) = table.value[hash]
+    override suspend fun upsertAll(rows: List<MediaEntity>) {
+        table.value = table.value + rows.associateBy { it.contentHash }
+    }
+}
+
+class FakeFile(
+    val id: Long,
+    var name: String,
+    var path: String,
+    var content: ByteArray,
+    var lastModified: Long = 1_000L,
+    var readable: Boolean = true,
+    val isVideo: Boolean = false,
+    var taken: Long = 5_000L,
+) {
+    fun toScanned() = ScannedMedia(
+        mediaStoreId = id,
+        displayName = name,
+        relativePath = path,
+        mimeType = if (isVideo) "video/mp4" else "image/jpeg",
+        sizeBytes = content.size.toLong(),
+        dateTakenMillis = taken,
+        lastModifiedMillis = lastModified,
+        durationMs = if (isVideo) 15_000 else 0,
+        isVideo = isVideo,
+    )
+}
+
+class FakeMediaStoreSource : MediaStoreSource {
+    val files = mutableListOf<FakeFile>()
+    var opens = 0
+
+    override suspend fun queryAll() = files.map { it.toScanned() }
+    override fun uriFor(mediaStoreId: Long, isVideo: Boolean) = "content://fake/${if (isVideo) "v" else "i"}/$mediaStoreId"
+    override fun changes(): Flow<Unit> = emptyFlow()
+
+    override fun openForHashing(mediaStoreId: Long, isVideo: Boolean): RandomAccessSource {
+        opens++
+        val file = files.firstOrNull { it.id == mediaStoreId } ?: throw IOException("gone")
+        if (!file.readable) throw IOException("permission denied")
+        return ByteArraySource(file.content)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GalleryRepositoryTest {
+    private val dao = FakeMediaDao()
+    private val source = FakeMediaStoreSource()
+    private var now = 10_000L
+
+    private fun TestScope.repo() = GalleryRepository(
+        dao = dao,
+        mediaStore = source,
+        hasher = Hasher(),
+        clock = { now },
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        defaultDispatcher = UnconfinedTestDispatcher(testScheduler),
+    )
+
+    private fun bytes(seed: Int, size: Int = 2_000) = ByteArray(size) { i -> (i * seed + seed).toByte() }
+
+    private fun rows() = dao.table.value.values.toList()
+
+    @Test
+    fun `new files are hashed and stored as PENDING_UPLOAD with their metadata`() = runTest {
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        source.files += FakeFile(2, "b.mp4", "DCIM/Camera/", bytes(5), isVideo = true)
+
+        val result = repo().refresh()
+
+        assertEquals(2, result.added)
+        assertEquals(2, rows().size)
+        val a = rows().single { it.displayName == "a.jpg" }
+        assertEquals(64, a.contentHash.length)
+        assertEquals(MediaSyncState.PENDING_UPLOAD, a.syncState)
+        assertEquals("DCIM/Camera/", a.relativePath)
+        assertEquals(1L, a.mediaStoreId)
+        assertEquals(now, a.updatedAtMillis)
+        val video = rows().single { it.displayName == "b.mp4" }
+        assertTrue(video.isVideo)
+        assertEquals(15_000L, video.durationMs)
+    }
+
+    @Test
+    fun `an unchanged library is not re-hashed on the next scan`() = runTest {
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        val repo = repo()
+        repo.refresh()
+        val before = rows()
+        source.opens = 0
+
+        val result = repo.refresh()
+
+        assertEquals(0, source.opens)
+        assertEquals(ScanResult(), result)
+        assertEquals(before, rows())
+    }
+
+    @Test
+    fun `renaming or moving a file keeps the same row and does not re-hash it`() = runTest {
+        val file = FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        source.files += file
+        val repo = repo()
+        repo.refresh()
+        val original = rows().single()
+        // Pretend it was synced, then the user moves it in another app (same MediaStore id).
+        dao.upsertAll(listOf(original.copy(syncState = MediaSyncState.SYNCED)))
+        source.opens = 0
+        file.path = "Pictures/Vacation/"
+        file.name = "beach.jpg"
+        now = 20_000L
+
+        repo.refresh()
+
+        assertEquals(0, source.opens)
+        val moved = rows().single()
+        assertEquals(original.contentHash, moved.contentHash)
+        assertEquals("Pictures/Vacation/", moved.relativePath)
+        assertEquals("beach.jpg", moved.displayName)
+        assertEquals(MediaSyncState.PENDING_MOVE, moved.syncState)
+        assertEquals(20_000L, moved.updatedAtMillis)
+    }
+
+    @Test
+    fun `a never-synced file that moves stays PENDING_UPLOAD`() = runTest {
+        val file = FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        source.files += file
+        val repo = repo()
+        repo.refresh()
+        file.path = "Pictures/Vacation/"
+
+        repo.refresh()
+
+        assertEquals(MediaSyncState.PENDING_UPLOAD, rows().single().syncState)
+    }
+
+    @Test
+    fun `a move that gets a new MediaStore id is matched by content hash, not duplicated`() = runTest {
+        val content = bytes(3)
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", content)
+        val repo = repo()
+        repo.refresh()
+        val original = rows().single()
+        dao.upsertAll(listOf(original.copy(syncState = MediaSyncState.SYNCED)))
+        // A file manager moves it: the old row disappears and the same bytes show up with a new id.
+        source.files.clear()
+        source.files += FakeFile(99, "a.jpg", "Pictures/Vacation/", content)
+
+        val result = repo.refresh()
+
+        assertEquals(0, result.tombstoned)
+        val row = rows().single()
+        assertEquals(original.contentHash, row.contentHash)
+        assertEquals(99L, row.mediaStoreId)
+        assertEquals("Pictures/Vacation/", row.relativePath)
+        assertEquals(MediaSyncState.PENDING_MOVE, row.syncState)
+    }
+
+    @Test
+    fun `a file that disappears is tombstoned, never hard-deleted`() = runTest {
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        source.files += FakeFile(2, "b.jpg", "DCIM/Camera/", bytes(4))
+        val repo = repo()
+        repo.refresh()
+        source.files.removeAll { it.id == 2L }
+        now = 30_000L
+
+        val result = repo.refresh()
+
+        assertEquals(1, result.tombstoned)
+        assertEquals(2, rows().size) // the row is still there
+        val gone = rows().single { it.displayName == "b.jpg" }
+        assertEquals(MediaSyncState.PENDING_DELETE, gone.syncState)
+        assertEquals(30_000L, gone.deletedAtMillis)
+        assertEquals(listOf("a.jpg"), repo.items.first().map { it.displayName })
+
+        // Scanning again must not touch it a second time.
+        now = 40_000L
+        assertEquals(0, repo.refresh().tombstoned)
+        assertEquals(30_000L, rows().single { it.displayName == "b.jpg" }.deletedAtMillis)
+    }
+
+    @Test
+    fun `an empty scan never tombstones existing rows`() = runTest {
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        val repo = repo()
+        repo.refresh()
+        source.files.clear() // e.g. permission revoked or storage unavailable
+
+        val result = repo.refresh()
+
+        assertTrue(result.deletionsSkipped)
+        assertEquals(0, result.tombstoned)
+        assertEquals(MediaSyncState.PENDING_UPLOAD, rows().single().syncState)
+    }
+
+    @Test
+    fun `identical content in two places is one row and stays stable across scans`() = runTest {
+        val content = bytes(7)
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", content)
+        source.files += FakeFile(2, "copy.jpg", "Download/", content)
+        val repo = repo()
+
+        val first = repo.refresh()
+        val rowAfterFirst = rows().single()
+        val second = repo.refresh()
+        val third = repo.refresh()
+
+        assertEquals(1, first.added)
+        assertEquals(1, first.duplicates)
+        assertEquals(1, rows().size)
+        // The duplicate is re-checked each scan but must not make the row flip between files.
+        assertEquals(1, second.duplicates)
+        assertEquals(1, third.duplicates)
+        assertEquals(rowAfterFirst.mediaStoreId, rows().single().mediaStoreId)
+        assertEquals(rowAfterFirst.relativePath, rows().single().relativePath)
+    }
+
+    @Test
+    fun `an unreadable file is reported and does not stop the others or delete its row`() = runTest {
+        val bad = FakeFile(1, "bad.jpg", "DCIM/Camera/", bytes(3))
+        source.files += bad
+        source.files += FakeFile(2, "ok.jpg", "DCIM/Camera/", bytes(4))
+        val repo = repo()
+        repo.refresh()
+        assertEquals(2, rows().size)
+        // The first file is edited (so it needs re-hashing) and becomes unreadable at the same time.
+        bad.content = bytes(9)
+        bad.lastModified = 2_000L
+        bad.readable = false
+
+        val result = repo.refresh()
+
+        assertEquals(1, result.errors.size)
+        assertTrue(result.errors.single().contains("bad.jpg"))
+        assertEquals(0, result.tombstoned)
+        assertEquals(2, rows().size)
+        assertTrue(rows().none { it.syncState.isDeleted })
+    }
+
+    @Test
+    fun `a deleted file that comes back is restored with its tombstone cleared`() = runTest {
+        val content = bytes(3)
+        val file = FakeFile(1, "a.jpg", "DCIM/Camera/", content)
+        source.files += file
+        source.files += FakeFile(2, "keep.jpg", "DCIM/Camera/", bytes(4))
+        val repo = repo()
+        repo.refresh()
+        source.files.remove(file)
+        repo.refresh()
+        assertEquals(MediaSyncState.PENDING_DELETE, rows().single { it.displayName == "a.jpg" }.syncState)
+
+        source.files += FakeFile(5, "a.jpg", "DCIM/Camera/", content)
+        repo.refresh()
+
+        val restored = rows().single { it.displayName == "a.jpg" }
+        assertEquals(MediaSyncState.PENDING_UPLOAD, restored.syncState)
+        assertNull(restored.deletedAtMillis)
+        assertEquals(5L, restored.mediaStoreId)
+    }
+
+    @Test
+    fun `editing a file produces a new identity and tombstones the old content`() = runTest {
+        val file = FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        source.files += file
+        val repo = repo()
+        repo.refresh()
+        val oldHash = rows().single().contentHash
+        file.content = bytes(8, size = 2_500)
+        file.lastModified = 9_000L
+
+        val result = repo.refresh()
+
+        assertEquals(1, result.added)
+        assertEquals(1, result.tombstoned)
+        assertEquals(MediaSyncState.PENDING_DELETE, dao.table.value.getValue(oldHash).syncState)
+        assertEquals(1, repo.items.first().size)
+    }
+
+    @Test
+    fun `items and albums are exposed newest first with content URIs`() = runTest {
+        source.files += FakeFile(1, "old.jpg", "DCIM/Camera/", bytes(3), taken = 1_000L)
+        source.files += FakeFile(2, "new.jpg", "DCIM/Camera/", bytes(4), taken = 9_000L)
+        source.files += FakeFile(3, "shot.png", "Pictures/Screenshots/", bytes(5), taken = 5_000L)
+        val repo = repo()
+        repo.refresh()
+
+        val items = repo.items.first()
+        assertEquals(listOf("new.jpg", "shot.png", "old.jpg"), items.map { it.displayName })
+        assertEquals("content://fake/i/2", items.first().uri)
+        assertEquals("Camera", items.first().folderName)
+
+        val albums = repo.albums.first()
+        assertEquals(listOf("Camera", "Screenshots"), albums.map { it.name })
+        assertEquals(2, albums.first().itemCount)
+        assertEquals("new.jpg", albums.first().cover.displayName)
+        assertNotNull(albums.single { it.name == "Screenshots" })
+    }
+}

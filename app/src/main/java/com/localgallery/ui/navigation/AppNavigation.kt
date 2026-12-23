@@ -1,0 +1,217 @@
+package com.localgallery.ui.navigation
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.WindowSizeClass
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.localgallery.ui.folders.AlbumsScreen
+import com.localgallery.ui.folders.CollectionsScreen
+import com.localgallery.ui.gallery.GalleryScreen
+import com.localgallery.ui.gallery.GalleryViewModel
+import com.localgallery.ui.gallery.shareMedia
+import com.localgallery.ui.onboarding.Permissions
+import com.localgallery.ui.settings.MenuScreen
+import com.localgallery.ui.theme.GalleryColors
+import com.localgallery.ui.theme.GalleryIcons
+import com.localgallery.ui.viewer.ViewerScreen
+
+enum class Tab(val label: String, val icon: ImageVector) {
+    Pictures("Pictures", GalleryIcons.Pictures),
+    Albums("Albums", GalleryIcons.Albums),
+    Collections("Collections", GalleryIcons.Collections),
+    Menu("Menu", GalleryIcons.Menu),
+}
+
+/**
+ * Adaptive shell: a floating bottom pill on phones, a navigation rail on wider windows (tablet/unfolded).
+ * Owns which tab and which viewer item are showing; all media state comes from [GalleryViewModel].
+ */
+@Composable
+fun GalleryApp(
+    viewModel: GalleryViewModel,
+    windowSizeClass: WindowSizeClass,
+    allFilesGranted: Boolean,
+    onOpenAllFilesSettings: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val albums by viewModel.albums.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
+    var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val wide = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
+    val columns = when (windowSizeClass.widthSizeClass) {
+        WindowWidthSizeClass.Compact -> 3
+        WindowWidthSizeClass.Medium -> 5
+        else -> 7
+    }
+    val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // Room for the floating pill (78dp + 14dp margin + breathing space) so the last row is never hidden.
+    val bottomInset = if (wide) systemBottom + 24.dp else systemBottom + 112.dp
+
+    val visible = state.visibleItems
+    val viewerIndex = viewerHash?.let { hash -> visible.indexOfFirst { it.contentHash == hash } } ?: -1
+
+    // The open item vanished (e.g. deleted on the device while viewing): leave the viewer.
+    LaunchedEffect(viewerHash, viewerIndex) {
+        if (viewerHash != null && viewerIndex < 0) viewerHash = null
+    }
+
+    BackHandler(enabled = viewerHash == null && state.selecting) { viewModel.exitSelection() }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Row(Modifier.fillMaxSize()) {
+            if (wide) {
+                GalleryNavRail(selected = tab, onSelect = { tab = it })
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                when (tab) {
+                    Tab.Pictures -> GalleryScreen(
+                        state = state,
+                        columns = columns,
+                        bottomInset = bottomInset,
+                        onRefresh = viewModel::refresh,
+                        onOpen = { viewerHash = it.contentHash },
+                        onStartSelecting = viewModel::startSelecting,
+                        onLongPress = { viewModel.enterSelection(it.contentHash) },
+                        onToggleSelect = { viewModel.toggleSelection(it.contentHash) },
+                        onSelectFolder = viewModel::selectFolder,
+                        onExitSelection = viewModel::exitSelection,
+                        onSelectAll = {
+                            val all = visible.map { it.contentHash }
+                            if (state.selection.size == all.size) viewModel.clearSelection() else viewModel.selectAllVisible(all)
+                        },
+                        onShareSelection = {
+                            context.shareMedia(visible.filter { it.contentHash in state.selection })
+                        },
+                        onDismissMessage = viewModel::dismissMessage,
+                    )
+                    Tab.Albums -> AlbumsScreen(
+                        albums = albums,
+                        columns = if (wide) 5 else 2,
+                        bottomInset = bottomInset,
+                        onOpenAlbum = {
+                            viewModel.selectFolder(it.relativePath)
+                            tab = Tab.Pictures
+                        },
+                    )
+                    Tab.Collections -> CollectionsScreen()
+                    Tab.Menu -> MenuScreen(
+                        allFilesApplicable = Permissions.allFilesApplicable,
+                        allFilesGranted = allFilesGranted,
+                        onOpenAllFilesSettings = onOpenAllFilesSettings,
+                    )
+                }
+                if (!wide && !(tab == Tab.Pictures && state.selecting)) {
+                    FloatingNavBar(
+                        selected = tab,
+                        onSelect = { tab = it },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+        }
+
+        if (viewerHash != null && viewerIndex >= 0) {
+            ViewerScreen(
+                items = visible,
+                startIndex = viewerIndex,
+                onClose = { viewerHash = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingNavBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(40.dp),
+        color = GalleryColors.Pill,
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 14.dp)
+            .fillMaxWidth()
+            .height(78.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Tab.entries.forEach { tab ->
+                val active = tab == selected
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .height(60.dp)
+                        .background(
+                            if (active) GalleryColors.PillActive else Color.Transparent,
+                            RoundedCornerShape(30.dp),
+                        )
+                        .clickable { onSelect(tab) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(tab.icon, contentDescription = null, modifier = Modifier.size(24.dp))
+                    Text(
+                        tab.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryNavRail(selected: Tab, onSelect: (Tab) -> Unit) {
+    NavigationRail(containerColor = Color(0xFF111111)) {
+        Tab.entries.forEach { tab ->
+            NavigationRailItem(
+                selected = tab == selected,
+                onClick = { onSelect(tab) },
+                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
+            )
+        }
+    }
+}
