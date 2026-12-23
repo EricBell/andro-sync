@@ -26,8 +26,12 @@ class ReconcilerTest {
         deleted: Boolean = false,
     ) = ManifestItem(path, name, "image/jpeg", 10, 5, updated, deleted)
 
-    private fun plan(rows: List<MediaEntity>, manifest: Map<String, ManifestItem>, allowDeletes: Boolean = true) =
-        Reconciler.plan(rows, manifest, allowDeletes)
+    private fun plan(
+        rows: List<MediaEntity>,
+        manifest: Map<String, ManifestItem>,
+        allowDeletes: Boolean = true,
+        scope: SyncScope = SyncScope.all(),
+    ) = Reconciler.plan(rows, manifest, allowDeletes, scope)
 
     private inline fun <reified T : SyncAction> single(actions: List<SyncAction>): T {
         assertEquals(actions.toString(), 1, actions.size)
@@ -143,5 +147,69 @@ class ReconcilerTest {
     fun `the plan is deterministic`() {
         val rows = listOf(row("b", state = MediaSyncState.PENDING_UPLOAD), row("a", state = MediaSyncState.PENDING_UPLOAD))
         assertEquals(listOf("a", "b"), plan(rows, emptyMap()).map { it.contentHash })
+    }
+
+    // ---- folder scope ----
+
+    private val camera = SyncScope.of(listOf("DCIM/Camera/"))
+
+    @Test
+    fun `scope - nothing selected plans nothing at all`() {
+        val rows = listOf(row(hash = "a", state = MediaSyncState.PENDING_UPLOAD), row(hash = "b", state = MediaSyncState.PENDING_DELETE))
+        assertTrue(plan(rows, mapOf("c" to item(name = "c.jpg")), scope = SyncScope.of(emptyList())).isEmpty())
+    }
+
+    @Test
+    fun `scope - only files in selected folders are uploaded`() {
+        val rows = listOf(
+            row(hash = "in", path = "DCIM/Camera/", state = MediaSyncState.PENDING_UPLOAD),
+            row(hash = "out", path = "Pictures/Screenshots/", state = MediaSyncState.PENDING_UPLOAD),
+        )
+        val actions = plan(rows, emptyMap(), scope = camera)
+        assertEquals(listOf("in"), actions.map { (it as SyncAction.Upload).row.contentHash })
+    }
+
+    @Test
+    fun `scope - NAS items in other folders are not downloaded`() {
+        val manifest = mapOf("in" to item(name = "in.jpg"), "out" to item(name = "out.jpg", path = "Pictures/Screenshots/"))
+        val actions = plan(emptyList(), manifest, scope = camera)
+        assertEquals(listOf("in.jpg"), actions.map { (it as SyncAction.Download).item.displayName })
+    }
+
+    @Test
+    fun `scope - a NAS delete of a file in an unselected folder never touches the phone`() {
+        val local = row(path = "Pictures/Screenshots/")
+        assertTrue(plan(listOf(local), mapOf("h1" to item(path = "Pictures/Screenshots/", deleted = true, updated = 9_000)), scope = camera).isEmpty())
+    }
+
+    @Test
+    fun `scope - a local delete in an unselected folder never trashes the NAS copy`() {
+        val local = row(path = "Pictures/Screenshots/", state = MediaSyncState.PENDING_DELETE, deletedAt = 2_000)
+        assertTrue(plan(listOf(local), mapOf("h1" to item(path = "Pictures/Screenshots/")), scope = camera).isEmpty())
+    }
+
+    @Test
+    fun `scope - moving a file out of a synced folder is not a delete and leaves the NAS copy alone`() {
+        val moved = row(path = "Pictures/Private/", state = MediaSyncState.PENDING_MOVE, updated = 5_000)
+        assertTrue(plan(listOf(moved), mapOf("h1" to item(path = "DCIM/Camera/")), scope = camera).isEmpty())
+    }
+
+    @Test
+    fun `scope - moving a file into a synced folder moves the NAS copy there without a transfer`() {
+        val moved = row(path = "DCIM/Camera/", state = MediaSyncState.PENDING_MOVE, updated = 5_000)
+        val actions = plan(listOf(moved), mapOf("h1" to item(path = "Pictures/Private/", updated = 1_000)), scope = camera)
+        single<SyncAction.MoveRemote>(actions)
+    }
+
+    @Test
+    fun `scope - a remote move to an unselected folder does not drag the local file along`() {
+        val local = row(path = "DCIM/Camera/")
+        assertTrue(plan(listOf(local), mapOf("h1" to item(path = "Pictures/Private/", updated = 9_000)), scope = camera).isEmpty())
+    }
+
+    @Test
+    fun `scope - a subfolder of a selected folder is included`() {
+        val deep = row(path = "DCIM/Camera/2024/", state = MediaSyncState.PENDING_UPLOAD)
+        single<SyncAction.Upload>(plan(listOf(deep), emptyMap(), scope = camera))
     }
 }

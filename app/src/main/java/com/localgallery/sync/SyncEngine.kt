@@ -85,11 +85,12 @@ class SyncEngine(
         }
 
         val rows = dao.getAll()
-        val plan = Reconciler.plan(rows, manifest.items, options.allowDeletes)
+        val plan = Reconciler.plan(rows, manifest.items, options.allowDeletes, options.scope)
         val deletes = plan.filter { it.isDelete }
+        // "10 % of the library" means the part being synced, not photos in folders the user left out.
         val libraryCount = maxOf(
-            rows.count { it.mediaStoreId != null && !it.syncState.isDeleted },
-            manifest.items.values.count { !it.isDeleted },
+            rows.count { it.mediaStoreId != null && !it.syncState.isDeleted && options.scope.contains(it.relativePath) },
+            manifest.items.values.count { !it.isDeleted && options.scope.contains(it.relativePath) },
         )
         val fuse = DeleteFuse.apply(deletes, libraryCount, options.approvedDeletes)
         if (fuse.held.isNotEmpty()) {

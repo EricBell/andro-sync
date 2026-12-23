@@ -124,4 +124,23 @@ class NasSettingsStoreTest {
     fun `toString hides the password`() {
         assertFalse(NasSettings("https://nas/", "eric", "hunter2").toString().contains("hunter2"))
     }
+
+    @Test
+    fun `chosen sync folders default to none and persist`() = runBlocking {
+        val store = NasSettingsStore(dataStore, cipher)
+        assertTrue(store.syncedFolders.first().isEmpty())
+        store.setSyncedFolders(setOf("DCIM/Camera/"))
+        assertEquals(setOf("DCIM/Camera/"), store.syncedFolders.first())
+        store.setSyncedFolders(emptySet())
+        assertTrue(store.syncedFolders.first().isEmpty())
+    }
+
+    @Test
+    fun `changing the NAS keeps the folders chosen on this device`() = runBlocking {
+        val store = NasSettingsStore(dataStore, cipher)
+        store.setSyncedFolders(setOf("DCIM/Camera/"))
+        store.save(NasSettings("https://a.example/x/", "eric", "pw", false))
+        store.save(NasSettings("https://b.example/y/", "eric", "pw", false))
+        assertEquals(setOf("DCIM/Camera/"), store.syncedFolders.first())
+    }
 }

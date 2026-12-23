@@ -62,6 +62,11 @@ class NasRepository(
             .checkConnection()
     }
 
+    /** Device folders chosen for sync. Empty (the default) means nothing syncs. */
+    val syncedFolders: Flow<Set<String>> = store.syncedFolders
+
+    suspend fun setSyncedFolders(folders: Set<String>) = store.setSyncedFolders(folders)
+
     /** Remembers that a sync finished; until then every sync against this NAS is copy-only (never deletes). */
     suspend fun recordSync(millis: Long) = store.setLastSync(millis)
 

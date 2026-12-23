@@ -1,0 +1,76 @@
+package com.localgallery.ui.settings
+
+import com.localgallery.data.Album
+import com.localgallery.sync.SyncScope
+
+/** One row in "Folders to sync". */
+data class FolderOption(
+    val path: String,
+    val name: String,
+    val itemCount: Int,
+    /** True when this folder is, or sits inside, a selected folder. */
+    val checked: Boolean,
+    /** True when it is only checked because a parent folder is selected, so it cannot be unticked on its own. */
+    val coveredByParent: Boolean,
+    /** True for a parent entry that stands for all its subfolders. */
+    val isGroup: Boolean,
+)
+
+/**
+ * Builds the picker rows from the device's folders. Each folder appears once. A top-level folder that holds two or
+ * more subfolders (for example `Pictures/` holding `Screenshots/` and `Trips/`) also gets one entry for the whole
+ * tree, because selecting a folder includes its subfolders. Pure, so it is unit tested.
+ */
+object FolderOptions {
+
+    fun build(albums: List<Album>, selected: Set<String>): List<FolderOption> {
+        val chosen = selected.map(SyncScope::normalize).filter { it.isNotEmpty() }.toSet()
+        val counts = HashMap<String, Int>()
+        val names = HashMap<String, String>()
+        for (album in albums) {
+            val path = SyncScope.normalize(album.relativePath)
+            counts[path] = (counts[path] ?: 0) + album.itemCount
+            names[path] = album.name
+        }
+        // A saved folder that is empty right now (or whose photos moved) must stay visible so it can be unticked.
+        for (path in chosen) if (path !in counts) {
+            counts[path] = 0
+            names[path] = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+        }
+
+        val groupRoots = counts.keys
+            .filter { it.count { c -> c == '/' } >= 2 }
+            .groupBy { it.substringBefore('/') + "/" }
+            .filterValues { it.size >= 2 }
+            .keys
+            .filter { it !in counts }
+
+        val rows = ArrayList<FolderOption>()
+        for (root in groupRoots) {
+            val total = counts.filterKeys { it.startsWith(root) }.values.sum()
+            rows += option(root, "$root (all subfolders)", total, chosen, isGroup = true)
+        }
+        for ((path, count) in counts) {
+            rows += option(path, names.getValue(path), count, chosen, isGroup = false)
+        }
+        return rows.sortedWith(compareBy({ it.path.substringBefore('/').lowercase() }, { !it.isGroup }, { it.path.lowercase() }))
+    }
+
+    private fun option(path: String, name: String, count: Int, chosen: Set<String>, isGroup: Boolean): FolderOption {
+        val own = path in chosen
+        val parent = chosen.any { it != path && path.startsWith(it) }
+        return FolderOption(path, name, count, checked = own || parent, coveredByParent = parent && !own, isGroup = isGroup)
+    }
+
+    /** The new selection after the user ticks or unticks [path]. Ticking a folder drops redundant subfolder entries. */
+    fun toggle(selected: Set<String>, path: String): Set<String> {
+        val chosen = selected.map(SyncScope::normalize).filter { it.isNotEmpty() }.toMutableSet()
+        val target = SyncScope.normalize(path)
+        return if (target in chosen) {
+            chosen - target
+        } else {
+            chosen.removeAll { it.startsWith(target) }
+            chosen + target
+        }
+    }
+}
