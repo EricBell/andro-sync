@@ -108,6 +108,8 @@ fun ViewerScreen(
     items: List<MediaItem>,
     startIndex: Int,
     onClose: () -> Unit,
+    onDelete: (MediaItem) -> Unit,
+    onMove: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) {
@@ -180,6 +182,8 @@ fun ViewerScreen(
                 )
                 ActionPill(
                     onShare = { context.shareMedia(listOf(current)) },
+                    onMove = { onMove(current) },
+                    onDelete = { onDelete(current) },
                     onDetails = { detailsFor = current },
                 )
             }
@@ -232,7 +236,7 @@ private fun RoundButton(onClick: () -> Unit, description: String, content: @Comp
 }
 
 @Composable
-private fun ActionPill(onShare: () -> Unit, onDetails: () -> Unit) {
+private fun ActionPill(onShare: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit, onDetails: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(40.dp),
         color = GalleryColors.Pill,
@@ -240,11 +244,17 @@ private fun ActionPill(onShare: () -> Unit, onDetails: () -> Unit) {
     ) {
         Row(
             Modifier.padding(horizontal = 36.dp),
-            horizontalArrangement = Arrangement.spacedBy(40.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onShare) {
                 Icon(GalleryIcons.Share, contentDescription = "Share", modifier = Modifier.size(28.dp))
+            }
+            IconButton(onClick = onMove) {
+                Icon(GalleryIcons.Folder, contentDescription = "Move to folder", modifier = Modifier.size(28.dp))
+            }
+            IconButton(onClick = onDelete) {
+                Icon(GalleryIcons.Delete, contentDescription = "Delete", modifier = Modifier.size(28.dp))
             }
             IconButton(onClick = onDetails) {
                 Icon(GalleryIcons.Info, contentDescription = "Details", modifier = Modifier.size(28.dp))

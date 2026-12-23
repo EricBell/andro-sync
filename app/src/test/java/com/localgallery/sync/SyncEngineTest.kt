@@ -31,7 +31,7 @@ private class Phone(scope: TestScope, val clock: () -> Long) {
     val source = FakeMediaStoreSource()
     val log = SyncLog(clock = clock)
     private val dispatcher = UnconfinedTestDispatcher(scope.testScheduler)
-    private val repository = GalleryRepository(dao, source, Hasher(), clock, dispatcher, dispatcher)
+    val repository = GalleryRepository(dao, source, Hasher(), clock, dispatcher, dispatcher)
     val engine = SyncEngine(dao, repository, source, Hasher(), log, clock, dispatcher)
 
     suspend fun sync(nas: FakeNas, options: SyncOptions = SyncOptions()): SyncOutcome = engine.run(nas, options)
@@ -860,5 +860,162 @@ class SyncEngineTest {
         assertEquals(0, result.summary.unknownOnNas)
         assertTrue(nas.puts.isEmpty())
         assertEquals(revision, nas.manifest.revision)
+    }
+
+    // ---- Milestone 4: delete and move chosen in the app ----
+
+    @Test
+    fun `app delete - the NAS copy goes to trash and a tombstone is written`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        val victim = files.first()
+        now += 1_000
+
+        val outcome = phone.repository.deleteItems(listOf(fastHash(victim.content)))
+        assertEquals(1, outcome.deleted)
+        assertFalse(phone.source.files.contains(victim))
+        // Right after the tap the row is a pending delete, never removed from the database.
+        assertEquals(MediaSyncState.PENDING_DELETE, phone.dao.table.value.getValue(fastHash(victim.content)).syncState)
+
+        now += 1_000
+        val result = completed(phone.sync(nas))
+
+        assertEquals(listOf("DCIM/Camera/${victim.name}"), nas.trashes)
+        assertTrue(nas.files.containsKey(".trash/DCIM/Camera/${victim.name}"))
+        assertTrue(nas.manifest.items.getValue(fastHash(victim.content)).isDeleted)
+        assertEquals(MediaSyncState.DELETED_TOMBSTONE, phone.dao.table.value.getValue(fastHash(victim.content)).syncState)
+        assertTrue(result.heldDeletes.isEmpty())
+    }
+
+    @Test
+    fun `app delete - many deliberate deletes are not held by the safety fuse`() = runTest {
+        val phone = phone()
+        val files = phone.library(60)
+        phone.sync(nas)
+        now += 1_000
+
+        phone.repository.deleteItems(files.take(30).map { fastHash(it.content) })
+        now += 1_000
+        val result = completed(phone.sync(nas))
+
+        assertTrue(result.heldDeletes.isEmpty())
+        assertEquals(30, result.summary.trashedOnNas)
+        assertEquals(30, nas.trashes.size)
+    }
+
+    @Test
+    fun `app delete - files that vanished outside the app still go through the fuse`() = runTest {
+        val phone = phone()
+        val files = phone.library(60)
+        phone.sync(nas)
+        // Five chosen in the app, twelve removed some other way: the other twelve are still more than ten.
+        now += 1_000
+        phone.repository.deleteItems(files.take(5).map { fastHash(it.content) })
+        files.drop(5).take(12).forEach { phone.source.files.remove(it) }
+        now += 1_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(12, result.heldDeletes.size)
+        assertEquals(5, result.summary.trashedOnNas)
+    }
+
+    @Test
+    fun `app delete - offline it waits and is flushed when the NAS is back`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        nas.reachable = false
+        now += 1_000
+
+        phone.repository.deleteItems(listOf(fastHash(files.first().content)))
+        assertEquals(SyncOutcome.Offline, phone.sync(nas))
+        assertTrue(nas.trashes.isEmpty())
+        assertEquals(MediaSyncState.PENDING_DELETE, phone.dao.table.value.getValue(fastHash(files.first().content)).syncState)
+
+        nas.reachable = true
+        now += 1_000
+        assertEquals(1, completed(phone.sync(nas)).summary.trashedOnNas)
+    }
+
+    @Test
+    fun `app delete - Android asking for approval leaves the row alone until the user agrees`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        phone.source.deleteResult = DeleteResult.NeedsUserConfirmation
+        val hash = fastHash(files.first().content)
+        now += 1_000
+
+        val outcome = phone.repository.deleteItems(listOf(hash))
+
+        assertEquals(0, outcome.deleted)
+        assertEquals(listOf(hash), outcome.needsApproval.map { it.contentHash })
+        assertEquals(MediaSyncState.SYNCED, phone.dao.table.value.getValue(hash).syncState)
+
+        // The user agreed and Android deleted the file itself.
+        phone.source.deleteResult = null
+        phone.source.files.remove(files.first())
+        assertEquals(1, phone.repository.confirmDeleted(listOf(hash)))
+        val row = phone.dao.table.value.getValue(hash)
+        assertEquals(MediaSyncState.PENDING_DELETE, row.syncState)
+        assertTrue(row.userDeleted)
+    }
+
+    @Test
+    fun `app delete - a scan that saw the file vanish first does not lose the user's choice`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        val hash = fastHash(files.first().content)
+        phone.source.files.remove(files.first())
+        now += 1_000
+        phone.repository.refresh() // the media observer fired before the approval result arrived
+        assertFalse(phone.dao.table.value.getValue(hash).userDeleted)
+
+        phone.repository.confirmDeleted(listOf(hash))
+
+        assertTrue(phone.dao.table.value.getValue(hash).userDeleted)
+    }
+
+    @Test
+    fun `app move - the NAS file is moved, nothing is uploaded or downloaded`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        phone.sync(nas)
+        val putsBefore = nas.mediaPuts.size
+        now += 1_000
+
+        val outcome = phone.repository.moveItems(listOf(fastHash(file.content)), "Pictures/Trip/")
+        assertEquals(1, outcome.moved)
+        assertEquals(MediaSyncState.PENDING_MOVE, phone.row("a.jpg").syncState)
+
+        now += 1_000
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.movedOnNas)
+        assertEquals(listOf("DCIM/Camera/a.jpg -> Pictures/Trip/a.jpg"), nas.moves)
+        assertEquals(putsBefore, nas.mediaPuts.size)
+        assertTrue(nas.mediaGets.isEmpty())
+        assertEquals(MediaSyncState.SYNCED, phone.row("a.jpg").syncState)
+    }
+
+    @Test
+    fun `app move - offline keeps the move queued until the NAS is back`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        phone.sync(nas)
+        nas.reachable = false
+        now += 1_000
+        phone.repository.moveItems(listOf(fastHash(file.content)), "Pictures/Trip/")
+
+        assertEquals(SyncOutcome.Offline, phone.sync(nas))
+        assertTrue(nas.moves.isEmpty())
+        assertEquals(MediaSyncState.PENDING_MOVE, phone.row("a.jpg").syncState)
+
+        nas.reachable = true
+        now += 1_000
+        assertEquals(1, completed(phone.sync(nas)).summary.movedOnNas)
     }
 }
