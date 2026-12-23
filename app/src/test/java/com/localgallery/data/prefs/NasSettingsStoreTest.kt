@@ -143,4 +143,16 @@ class NasSettingsStoreTest {
         store.save(NasSettings("https://b.example/y/", "eric", "pw", false))
         assertEquals(setOf("DCIM/Camera/"), store.syncedFolders.first())
     }
+
+    @Test
+    fun `the last sync result persists and resets for a different NAS`() = runBlocking {
+        val store = NasSettingsStore(dataStore, cipher)
+        store.save(NasSettings("https://a.example/x/", "eric", "pw", false))
+        store.setLastSync(5_000)
+        store.setLastResult(skipped = 2, notBackedUp = 7)
+        assertEquals(com.localgallery.sync.LastSync(5_000, 2, 7), store.lastSync.first())
+
+        store.save(NasSettings("https://b.example/y/", "eric", "pw", false))
+        assertEquals(com.localgallery.sync.LastSync(), store.lastSync.first())
+    }
 }

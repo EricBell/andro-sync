@@ -4,6 +4,7 @@ import com.localgallery.data.prefs.NasSettings
 import com.localgallery.data.prefs.NasSettingsStore
 import com.localgallery.data.remote.NasClient
 import com.localgallery.data.remote.NasConfig
+import com.localgallery.sync.LastSync
 import com.localgallery.data.remote.NasError
 import com.localgallery.data.remote.NasResult
 import com.localgallery.data.remote.NasUrl
@@ -68,7 +69,15 @@ class NasRepository(
     suspend fun setSyncedFolders(folders: Set<String>) = store.setSyncedFolders(folders)
 
     /** Remembers that a sync finished; until then every sync against this NAS is copy-only (never deletes). */
-    suspend fun recordSync(millis: Long) = store.setLastSync(millis)
+    suspend fun recordSync(millis: Long, skipped: Int = 0) {
+        store.setLastSync(millis)
+        store.setLastResult(skipped, notBackedUp = 0)
+    }
+
+    /** Remembers that the NAS ran out of space, so the status pill still says so after a restart. */
+    suspend fun recordNasFull(notBackedUp: Int) = store.setLastResult(skipped = 0, notBackedUp = notBackedUp)
+
+    val lastSync: Flow<LastSync> = store.lastSync
 
     /** A client for the saved settings, or null if the NAS has not been set up. */
     fun client(settings: NasSettings): NasClient? = settings.toConfig()?.let(clientFactory)

@@ -40,7 +40,7 @@ class AppContainer(context: Context) {
     val nasSettingsStore: NasSettingsStore by lazy { NasSettingsStore(appContext.nasDataStore, KeystoreSecretCipher()) }
     val nasRepository: NasRepository by lazy { NasRepository(nasSettingsStore) }
 
-    val syncLog: SyncLog by lazy { SyncLog() }
+    val syncLog: SyncLog by lazy { SyncLog(file = java.io.File(appContext.filesDir, "sync-log.txt")) }
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val syncEngine: SyncEngine by lazy {
         SyncEngine(database.mediaDao(), repository, mediaStoreSource, hasher, syncLog)

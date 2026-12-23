@@ -10,6 +10,8 @@ import com.localgallery.data.MediaItem
 import com.localgallery.data.MoveOutcome
 import com.localgallery.data.ScanResult
 import com.localgallery.sync.SyncController
+import com.localgallery.sync.SyncPill
+import com.localgallery.sync.SyncPills
 import com.localgallery.sync.SyncState
 import com.localgallery.sync.SystemDeleteRequest
 import com.localgallery.ui.onboarding.MediaAccess
@@ -19,7 +21,9 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -43,8 +47,8 @@ data class GalleryUiState(
     val message: String? = null,
     /** True when the user shared only selected photos, so the grid is a partial view of the library. */
     val limitedAccess: Boolean = false,
-    /** Set while the NAS is out of space, so the grid can show a banner that stays until a sync succeeds. */
-    val storageWarning: String? = null,
+    /** The one-line sync status at the top of the grid. */
+    val pill: SyncPill? = null,
 ) {
     /** Items currently shown, in display order. The viewer pages through exactly this list. */
     val visibleItems: List<MediaItem> by lazy(LazyThreadSafetyMode.NONE) { sections.flatMap { it.items } }
@@ -57,6 +61,9 @@ class GalleryViewModel(
 
     /** NAS sync progress and results; the shell shows the delete confirmation from this. */
     val syncState: StateFlow<SyncState> = sync.state
+
+    /** For the Sync log screen. */
+    val logEntries = sync.logEntries
 
     private val checkResultFlow = MutableStateFlow<String?>(null)
 
@@ -155,7 +162,15 @@ class GalleryViewModel(
         Status(sel, picked, ref, done, msg, limitedAccess = access == MediaAccess.LIMITED)
     }
 
-    val uiState: StateFlow<GalleryUiState> = combine(browse, status, sync.state) { b, s, syncState ->
+    /** Re-evaluates "Synced 5 min ago" as time passes. */
+    private val minuteTicker = flow {
+        while (true) {
+            emit(Unit)
+            delay(60_000)
+        }
+    }
+
+    val uiState: StateFlow<GalleryUiState> = combine(browse, status, sync.state, sync.lastSync, minuteTicker) { b, s, syncState, last, _ ->
         GalleryUiState(
             sections = b.sections,
             folders = b.folders,
@@ -167,7 +182,7 @@ class GalleryViewModel(
             loaded = s.loaded,
             message = s.message,
             limitedAccess = s.limitedAccess,
-            storageWarning = (syncState as? SyncState.NasFull)?.let(::nasFullText),
+            pill = SyncPills.of(syncState, last, System.currentTimeMillis()),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GalleryUiState())
 
@@ -202,7 +217,9 @@ class GalleryViewModel(
             refreshing.value = true
             try {
                 val scanMessage = summarize(repository.refresh(fullAccess = mediaAccess.value == MediaAccess.FULL))
-                message.value = syncMessage(sync.sync(automatic = false)) ?: scanMessage
+                // The status pill reports how the sync went; only the device scan's own notice is worth a banner.
+                sync.sync(automatic = false)
+                message.value = scanMessage
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -387,7 +404,7 @@ class GalleryViewModel(
     private fun nasFullText(state: SyncState.NasFull) =
         "Your NAS is full. ${state.remaining} photo(s) are not backed up yet. Free up space on the NAS, then pull to refresh."
 
-    /** Text for a manual refresh; null when there is nothing worth saying. */
+    /** Text for the Check NAS result; null when there is nothing worth saying. */
     private fun syncMessage(state: SyncState): String? = when (state) {
         SyncState.NoFoldersSelected -> "Choose which folders to sync in Menu > Folders to sync."
         is SyncState.Paused ->
