@@ -17,7 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.localgallery.ui.gallery.GalleryViewModel
-import com.localgallery.ui.onboarding.PermissionStatus
+import com.localgallery.ui.onboarding.MediaAccess
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.onboarding.PermissionsScreen
 
@@ -30,8 +30,10 @@ fun AppRoot(viewModel: GalleryViewModel, windowSizeClass: WindowSizeClass) {
     val context = LocalContext.current
     var status by remember { mutableStateOf(Permissions.read(context)) }
     var mediaDenied by remember { mutableStateOf(false) }
-    // Show onboarding on a fresh install even if everything is already granted? No: skip it when media is
-    // already allowed, but always show it again if access is later revoked.
+    // Skip onboarding when full media access is already held. Limited access does not count, so a user who
+    // shared only selected photos stays on onboarding (Continue disabled) until they allow all. If full access
+    // is later reduced to limited while the app is open, the gallery stays up and shows a banner instead;
+    // if it is revoked entirely, onboarding returns.
     var continued by rememberSaveable { mutableStateOf(status.media) }
 
     LifecycleResumeEffect(Unit) {
@@ -41,17 +43,17 @@ fun AppRoot(viewModel: GalleryViewModel, windowSizeClass: WindowSizeClass) {
 
     val mediaLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         status = Permissions.read(context)
-        mediaDenied = !status.media
+        mediaDenied = !status.media && status.mediaAccess == MediaAccess.DENIED
     }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         status = Permissions.read(context)
     }
 
-    LaunchedEffect(status.media) {
-        if (status.media) viewModel.onMediaPermissionGranted()
+    LaunchedEffect(status.mediaAccess) {
+        viewModel.onMediaAccessChanged(status.mediaAccess)
     }
 
-    if (!status.media || !continued) {
+    if (status.mediaAccess == MediaAccess.DENIED || !continued) {
         PermissionsScreen(
             status = status,
             mediaDenied = mediaDenied,
@@ -67,6 +69,7 @@ fun AppRoot(viewModel: GalleryViewModel, windowSizeClass: WindowSizeClass) {
             windowSizeClass = windowSizeClass,
             allFilesGranted = status.allFiles,
             onOpenAllFilesSettings = { context.openAllFilesSettings() },
+            onOpenAppSettings = { context.startActivity(Permissions.appSettingsIntent(context)) },
         )
     }
 }

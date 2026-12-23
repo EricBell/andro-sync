@@ -68,6 +68,7 @@ fun GalleryApp(
     windowSizeClass: WindowSizeClass,
     allFilesGranted: Boolean,
     onOpenAllFilesSettings: () -> Unit,
+    onOpenAppSettings: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
@@ -122,6 +123,7 @@ fun GalleryApp(
                             context.shareMedia(visible.filter { it.contentHash in state.selection })
                         },
                         onDismissMessage = viewModel::dismissMessage,
+                        onAllowAll = onOpenAppSettings,
                     )
                     Tab.Albums -> AlbumsScreen(
                         albums = albums,
