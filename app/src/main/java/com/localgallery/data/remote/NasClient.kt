@@ -46,6 +46,11 @@ sealed interface NasResult<out T> {
     data class Failure(val error: NasError) : NasResult<Nothing>
 }
 
+/** One item in a NAS folder listing. [path] is relative to the sync root; folders end with `/`. */
+data class NasEntry(val path: String, val isDirectory: Boolean, val sizeBytes: Long) {
+    val name: String get() = path.trimEnd('/').substringAfterLast('/')
+}
+
 /** A file to upload, streamed from [open] so large videos are never buffered in memory. */
 class NasUpload(val length: Long, val mimeType: String, val open: () -> InputStream)
 
@@ -75,4 +80,10 @@ interface NasClient {
 
     /** Soft delete: moves the file to `.trash/{relativePath}`. */
     suspend fun trashFile(relativePath: String): NasResult<Unit>
+
+    /**
+     * Lists what is directly inside [relativeDir] (`""` is the sync root). Read-only. A folder that does not exist
+     * is [NasError.NotFound].
+     */
+    suspend fun listFiles(relativeDir: String): NasResult<List<NasEntry>>
 }

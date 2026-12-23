@@ -394,4 +394,63 @@ class WebDavNasClientTest {
         assertEquals(replacement.certificate.fingerprint(), error.certificate.sha256)
         assertEquals(0, dav.seen.size)
     }
+
+    // ---- listFiles ----------------------------------------------------------------------------------------------
+
+    @Test
+    fun `listFiles returns the files and folders directly inside a folder`() = runBlocking {
+        server.start()
+        dav.dirs += "/DCIM/"; dav.dirs += "/DCIM/Camera/"; dav.dirs += "/DCIM/Camera/2024/"
+        dav.files["/DCIM/Camera/a b.jpg"] = ByteArray(7)
+        dav.files["/DCIM/Camera/c.jpg"] = ByteArray(3)
+        dav.files["/DCIM/Camera/2024/deep.jpg"] = ByteArray(1)
+
+        val result = client().listFiles("DCIM/Camera/") as NasResult.Success
+
+        val byPath = result.value.associateBy { it.path }
+        assertEquals(setOf("DCIM/Camera/a b.jpg", "DCIM/Camera/c.jpg", "DCIM/Camera/2024/"), byPath.keys)
+        assertEquals(7L, byPath.getValue("DCIM/Camera/a b.jpg").sizeBytes)
+        assertTrue(byPath.getValue("DCIM/Camera/2024/").isDirectory)
+        assertFalse(byPath.getValue("DCIM/Camera/c.jpg").isDirectory)
+        assertEquals(listOf("PROPFIND"), dav.methods)
+        assertEquals("1", dav.seen.single().headers["Depth"])
+    }
+
+    @Test
+    fun `listFiles on the root works and works under a share folder`() = runBlocking {
+        server.start()
+        dav.dirs += "/Eric/"; dav.dirs += "/Eric/DCIM/"
+        dav.files["/Eric/top.jpg"] = ByteArray(2)
+
+        val result = client(url = baseUrl("/Eric/")).listFiles("") as NasResult.Success
+
+        assertEquals(setOf("DCIM/", "top.jpg"), result.value.map { it.path }.toSet())
+    }
+
+    @Test
+    fun `listFiles on a folder that is gone is NotFound`() = runBlocking {
+        server.start()
+
+        assertEquals(NasError.NotFound, client().listFiles("Nope/").error())
+    }
+
+    @Test
+    fun `listFiles never changes anything on the NAS`() = runBlocking {
+        server.start()
+        dav.dirs += "/A/"
+        dav.files["/A/x.jpg"] = ByteArray(1)
+
+        client().listFiles("A/")
+
+        assertEquals(setOf("PROPFIND"), dav.methods.toSet())
+        assertEquals(setOf("/A/x.jpg"), dav.files.keys)
+    }
+
+    @Test
+    fun `listFiles rejects paths that could leave the sync root`() = runBlocking {
+        server.start()
+
+        assertTrue(client().listFiles("../etc/") is NasResult.Failure)
+        assertTrue(dav.seen.isEmpty())
+    }
 }

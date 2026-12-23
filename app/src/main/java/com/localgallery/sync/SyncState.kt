@@ -30,6 +30,10 @@ data class SyncSummary(
     val trashedOnNas: Int = 0,
     /** Human-readable reasons for items that were skipped this run; they are retried next sync. */
     val problems: List<String> = emptyList(),
+    /** Check NAS only: files the NAS index lists but the NAS no longer has, and that this phone does not have either. */
+    val missingEverywhere: List<String> = emptyList(),
+    /** Check NAS only: files on the NAS that no index knows about. They are left alone. */
+    val unknownOnNas: Int = 0,
 ) {
     val changes: Int get() = uploaded + downloaded + movedOnNas + movedLocally + deletedLocally + trashedOnNas
 }
@@ -91,6 +95,8 @@ data class SyncOptions(
     val approvedDeletes: Set<String> = emptySet(),
     /** Only files in these folders take part. */
     val scope: SyncScope = SyncScope.all(),
+    /** "Check NAS": compare the index with what is really on the NAS and re-upload what is missing. */
+    val verifyNas: Boolean = false,
 )
 
 internal fun MediaEntity.toManifestItem(updatedAt: Long, sha256: String?) = ManifestItem(

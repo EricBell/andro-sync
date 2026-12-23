@@ -54,6 +54,48 @@ class GalleryViewModel(
     /** NAS sync progress and results; the shell shows the delete confirmation from this. */
     val syncState: StateFlow<SyncState> = sync.state
 
+    private val checkResultFlow = MutableStateFlow<String?>(null)
+
+    /** The outcome of the last "Check NAS", for the Menu screen. */
+    val checkResult: StateFlow<String?> = checkResultFlow
+
+    /** Compares the NAS with the index and re-uploads what is missing. Never deletes anything. */
+    fun checkNas() {
+        if (mediaAccess.value == MediaAccess.DENIED) return
+        viewModelScope.launch {
+            checkResultFlow.value = "Checking the NAS..."
+            checkResultFlow.value = try {
+                repository.refresh(fullAccess = mediaAccess.value == MediaAccess.FULL)
+                describeCheck(sync.checkNas())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Couldn't check the NAS: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun describeCheck(state: SyncState): String = when (state) {
+        is SyncState.Completed -> {
+            val s = state.summary
+            buildList {
+                add(
+                    if (s.uploaded == 0) "Everything in your chosen folders is on the NAS."
+                    else "${s.uploaded} file(s) were copied to the NAS.",
+                )
+                if (s.missingEverywhere.isNotEmpty()) {
+                    add(
+                        "${s.missingEverywhere.size} file(s) are missing from the NAS and are not on this phone, " +
+                            "so they can't be restored from here. First: ${s.missingEverywhere.first()}",
+                    )
+                }
+                if (s.unknownOnNas > 0) add("${s.unknownOnNas} other file(s) on the NAS were left alone.")
+                if (s.problems.isNotEmpty()) add("${s.problems.size} item(s) were skipped. First: ${s.problems.first()}")
+            }.joinToString(" ")
+        }
+        else -> syncMessage(state) ?: "The check didn't run."
+    }
+
     /** Android's own delete prompt, when deletes could not be done silently. */
     val systemDelete: StateFlow<SystemDeleteRequest?> = sync.systemDelete
 

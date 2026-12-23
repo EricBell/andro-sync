@@ -706,4 +706,159 @@ class SyncEngineTest {
         assertEquals(6, nas.manifest.items.size)
         assertEquals(6, nas.mediaPuts.distinct().size)
     }
+
+    // ---- Check NAS (verify the NAS against the index and re-upload what is missing) ----
+
+    private val verify = SyncOptions(verifyNas = true)
+
+    @Test
+    fun `check - a file deleted from the NAS is uploaded again and nothing else is touched`() = runTest {
+        val phone = phone()
+        val files = phone.library(5)
+        phone.sync(nas)
+        val gone = files.first()
+        nas.files.remove("DCIM/Camera/${gone.name}")
+        nas.puts.clear(); nas.gets.clear(); nas.moves.clear(); nas.trashes.clear()
+        now += 1_000
+
+        val result = completed(phone.sync(nas, verify))
+
+        assertEquals(1, result.summary.uploaded)
+        assertEquals(listOf("DCIM/Camera/${gone.name}"), nas.mediaPuts)
+        assertTrue(nas.files.containsKey("DCIM/Camera/${gone.name}"))
+        assertTrue(nas.mediaGets.isEmpty() && nas.moves.isEmpty() && nas.trashes.isEmpty())
+        assertEquals(5, nas.manifest.items.size)
+        assertTrue(nas.manifest.items.values.none { it.isDeleted })
+        assertTrue(phone.rows().all { it.syncState == MediaSyncState.SYNCED })
+    }
+
+    @Test
+    fun `check - a whole folder removed from the NAS comes back`() = runTest {
+        val phone = phone()
+        phone.library(4)
+        phone.sync(nas)
+        nas.files.keys.filter { it.startsWith("DCIM/") }.forEach { nas.files.remove(it) }
+        now += 1_000
+
+        val result = completed(phone.sync(nas, verify))
+
+        assertEquals(4, result.summary.uploaded)
+        assertEquals(4, nas.files.keys.count { it.startsWith("DCIM/Camera/") })
+    }
+
+    @Test
+    fun `check - without it a removed file is not noticed`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        phone.sync(nas)
+        nas.files.keys.filter { it.startsWith("DCIM/") }.forEach { nas.files.remove(it) }
+        now += 1_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(0, result.summary.uploaded)
+    }
+
+    @Test
+    fun `check - a file missing from the NAS and from this phone is only reported`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        val hash = remotePhoto("other.jpg", 99) // another device's photo
+        nas.files.remove("DCIM/Camera/other.jpg")
+        phone.sync(nas) // the first run cannot download it; the check must not try either
+        nas.gets.clear(); nas.puts.clear()
+        now += 1_000
+
+        val result = completed(phone.sync(nas, verify))
+
+        assertEquals(listOf("DCIM/Camera/other.jpg"), result.summary.missingEverywhere)
+        assertTrue(nas.mediaGets.none { it.endsWith("other.jpg") })
+        assertFalse(nas.manifest.items.getValue(hash).isDeleted)
+        assertTrue(phone.source.files.none { it.name == "other.jpg" })
+        assertTrue(result.summary.problems.toString(), result.summary.problems.isEmpty())
+    }
+
+    @Test
+    fun `check - unknown files on the NAS are counted and left alone`() = runTest {
+        val phone = phone()
+        phone.library(2)
+        phone.sync(nas)
+        nas.files["DCIM/Camera/stray.jpg"] = bytes(77)
+        nas.files["DCIM/Camera/Sub/other.png"] = bytes(78)
+        now += 1_000
+
+        val result = completed(phone.sync(nas, verify))
+
+        assertEquals(2, result.summary.unknownOnNas)
+        assertTrue(nas.files.containsKey("DCIM/Camera/stray.jpg"))
+        assertTrue(nas.trashes.isEmpty())
+        assertTrue(phone.source.files.none { it.name == "stray.jpg" })
+    }
+
+    @Test
+    fun `check - never deletes or trashes anything even when deletes are pending`() = runTest {
+        val phone = phone()
+        val files = phone.library(5)
+        phone.sync(nas)
+        phone.source.files.remove(files.first()) // deleted on the phone: normal sync would trash the NAS copy
+        nas.files.remove("DCIM/Camera/${files.last().name}") // and one went missing on the NAS
+        now += 1_000
+
+        val result = completed(phone.sync(nas, verify))
+
+        assertEquals(0, result.summary.trashedOnNas + result.summary.deletedLocally)
+        assertTrue(nas.trashes.isEmpty())
+        assertTrue(nas.files.containsKey("DCIM/Camera/${files.first().name}"))
+        assertEquals(1, result.summary.uploaded)
+    }
+
+    @Test
+    fun `check - folders that are not selected are not looked at`() = runTest {
+        val phone = phone()
+        phone.addFile("cam.jpg", 2)
+        phone.addFile("shot.jpg", 3, path = "Pictures/Screenshots/")
+        val both = SyncScope.of(listOf("DCIM/Camera/", "Pictures/Screenshots/"))
+        phone.sync(nas, SyncOptions(scope = both))
+        nas.files.remove("Pictures/Screenshots/shot.jpg")
+        nas.files.remove("DCIM/Camera/cam.jpg")
+        now += 1_000
+
+        val onlyCamera = SyncOptions(scope = SyncScope.of(listOf("DCIM/Camera/")), verifyNas = true)
+        val result = completed(phone.sync(nas, onlyCamera))
+
+        assertEquals(1, result.summary.uploaded)
+        assertTrue(nas.files.containsKey("DCIM/Camera/cam.jpg"))
+        assertFalse(nas.files.containsKey("Pictures/Screenshots/shot.jpg"))
+    }
+
+    @Test
+    fun `check - an unreachable NAS changes nothing and loses nothing`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        phone.sync(nas)
+        val rowsBefore = phone.rows()
+        nas.reachable = false
+
+        assertEquals(SyncOutcome.Offline, phone.sync(nas, verify))
+
+        assertEquals(rowsBefore, phone.rows())
+    }
+
+    @Test
+    fun `check - a healthy NAS needs no uploads and leaves the index alone`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        phone.sync(nas)
+        val revision = nas.manifest.revision
+        nas.puts.clear()
+        now += 1_000
+
+        val result = completed(phone.sync(nas, verify))
+
+        assertEquals(0, result.summary.uploaded)
+        assertTrue(result.summary.missingEverywhere.isEmpty())
+        assertEquals(0, result.summary.unknownOnNas)
+        assertTrue(nas.puts.isEmpty())
+        assertEquals(revision, nas.manifest.revision)
+    }
 }
