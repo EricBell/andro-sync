@@ -57,6 +57,8 @@ import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.settings.MenuScreen
+import com.localgallery.ui.settings.RecentlyDeletedScreen
+import com.localgallery.ui.settings.RecentlyDeletedViewModel
 import com.localgallery.ui.settings.FolderSelectionScreen
 import com.localgallery.ui.settings.FolderSelectionViewModel
 import com.localgallery.ui.settings.SettingsScreen
@@ -84,6 +86,7 @@ fun GalleryApp(
     viewModel: GalleryViewModel,
     settingsViewModel: SettingsViewModel,
     folderViewModel: FolderSelectionViewModel,
+    deletedViewModel: RecentlyDeletedViewModel,
     windowSizeClass: WindowSizeClass,
     allFilesGranted: Boolean,
     onOpenAllFilesSettings: () -> Unit,
@@ -96,6 +99,7 @@ fun GalleryApp(
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
     var showNasSettings by rememberSaveable { mutableStateOf(false) }
+    var showDeleted by rememberSaveable { mutableStateOf(false) }
     var pendingEdit by remember { mutableStateOf<PendingEdit?>(null) }
     var showFolders by rememberSaveable { mutableStateOf(false) }
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
@@ -184,6 +188,7 @@ fun GalleryApp(
     BackHandler(enabled = viewerHash == null && state.selecting) { viewModel.exitSelection() }
     BackHandler(enabled = showNasSettings && tab == Tab.Menu) { showNasSettings = false }
     BackHandler(enabled = showFolders && tab == Tab.Menu) { showFolders = false }
+    BackHandler(enabled = showDeleted && tab == Tab.Menu) { showDeleted = false }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxSize()) {
@@ -245,6 +250,20 @@ fun GalleryApp(
                             onDismissCertificate = settingsViewModel::dismissCertificatePrompt,
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
                         )
+                    } else if (showDeleted) {
+                        val deletedState by deletedViewModel.state.collectAsStateWithLifecycle()
+                        // Loads every time the screen opens, because the list lives on the NAS and may have changed.
+                        LaunchedEffect(Unit) { deletedViewModel.load() }
+                        RecentlyDeletedScreen(
+                            state = deletedState,
+                            bottomInset = bottomInset,
+                            onBack = { showDeleted = false },
+                            onRetry = deletedViewModel::load,
+                            onToggle = deletedViewModel::toggle,
+                            onSelectAll = deletedViewModel::selectAll,
+                            onRestore = deletedViewModel::restoreSelected,
+                            onDismissMessage = deletedViewModel::dismissMessage,
+                        )
                     } else if (showFolders) {
                         FolderSelectionScreen(
                             options = folderOptions,
@@ -263,6 +282,7 @@ fun GalleryApp(
                             checkNasBusy = syncState is SyncState.Checking || syncState is SyncState.Syncing,
                             checkNasResult = checkResult,
                             onCheckNas = viewModel::checkNas,
+                            onOpenRecentlyDeleted = { showDeleted = true },
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
                         )
                     }

@@ -21,6 +21,7 @@ import com.localgallery.ui.onboarding.MediaAccess
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.onboarding.PermissionsScreen
 import com.localgallery.ui.settings.FolderSelectionViewModel
+import com.localgallery.ui.settings.RecentlyDeletedViewModel
 import com.localgallery.ui.settings.SettingsViewModel
 
 /**
@@ -32,6 +33,7 @@ fun AppRoot(
     viewModel: GalleryViewModel,
     settingsViewModel: SettingsViewModel,
     folderViewModel: FolderSelectionViewModel,
+    deletedViewModel: RecentlyDeletedViewModel,
     windowSizeClass: WindowSizeClass,
 ) {
     val context = LocalContext.current
@@ -75,6 +77,7 @@ fun AppRoot(
             viewModel = viewModel,
             settingsViewModel = settingsViewModel,
             folderViewModel = folderViewModel,
+            deletedViewModel = deletedViewModel,
             windowSizeClass = windowSizeClass,
             allFilesGranted = status.allFiles,
             onOpenAllFilesSettings = { context.openAllFilesSettings() },

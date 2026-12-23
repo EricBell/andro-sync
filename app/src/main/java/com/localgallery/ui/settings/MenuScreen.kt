@@ -36,6 +36,7 @@ fun MenuScreen(
     checkNasBusy: Boolean,
     checkNasResult: String?,
     onCheckNas: () -> Unit,
+    onOpenRecentlyDeleted: () -> Unit,
     onOpenAllFilesSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -93,6 +94,19 @@ fun MenuScreen(
                 TextButton(onClick = onCheckNas, enabled = !checkNasBusy) { Text(if (checkNasBusy) "Checking" else "Check") }
             }
         }
+        Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Row(
+                Modifier.padding(start = 18.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Recently deleted", fontSize = 16.sp)
+                    Text("Bring back photos from the NAS trash.", fontSize = 13.sp, color = GalleryColors.Dim)
+                }
+                TextButton(onClick = onOpenRecentlyDeleted) { Text("Open") }
+            }
+        }
         if (allFilesApplicable) {
             Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -113,7 +127,7 @@ fun MenuScreen(
             }
         }
         Text(
-            "Sync log and recycle bin arrive in later milestones.",
+            "The sync log arrives in a later milestone.",
             color = GalleryColors.Dim,
             modifier = Modifier.padding(top = 16.dp, start = 2.dp),
         )

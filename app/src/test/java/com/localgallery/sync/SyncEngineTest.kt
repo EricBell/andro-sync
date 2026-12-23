@@ -1018,4 +1018,193 @@ class SyncEngineTest {
         now += 1_000
         assertEquals(1, completed(phone.sync(nas)).summary.movedOnNas)
     }
+
+    // ---- Recently deleted: restore from the NAS trash ----
+
+    /** Uploads [name] from [phone], deletes it in the app, syncs the delete, and returns its hash. */
+    private suspend fun Phone.uploadAndDelete(name: String, seed: Int): String {
+        val file = addFile(name, seed)
+        library(19) // keep the library big enough that the fuse is irrelevant
+        sync(nas)
+        val hash = fastHash(file.content)
+        now += 1_000
+        repository.deleteItems(listOf(hash))
+        now += 1_000
+        sync(nas)
+        return hash
+    }
+
+    @Test
+    fun `restore - deleted items are listed newest first, only inside the synced folders`() = runTest {
+        val phone = phone()
+        val inScope = phone.uploadAndDelete("a.jpg", 500)
+        // A deleted item from a folder this phone does not sync is not offered.
+        val other = remotePhoto("far.jpg", 77, path = "Other/")
+        nas.manifest = nas.manifest.copy(items = nas.manifest.items + (other to nas.manifest.items.getValue(other).copy(isDeleted = true)))
+
+        val listing = phone.engine.listDeleted(nas, SyncScope.of(listOf("DCIM/"))) as DeletedListing.Items
+
+        assertEquals(listOf(inScope), listing.items.map { it.contentHash })
+        assertEquals("DCIM/Camera/", listing.items.single().relativePath)
+        assertEquals("a.jpg", listing.items.single().displayName)
+    }
+
+    @Test
+    fun `restore - the list needs the NAS and says so when it is away`() = runTest {
+        val phone = phone()
+        phone.uploadAndDelete("a.jpg", 500)
+        nas.reachable = false
+
+        assertEquals(DeletedListing.Offline, phone.engine.listDeleted(nas, SyncScope.all()))
+    }
+
+    @Test
+    fun `restore - the file moves back on the NAS with no upload, and the phone downloads it`() = runTest {
+        val phone = phone()
+        val hash = phone.uploadAndDelete("a.jpg", 500)
+        val putsBefore = nas.mediaPuts.size
+        now += 1_000
+
+        val result = phone.engine.restore(nas, listOf(hash))
+
+        assertEquals(1, result.restored)
+        assertEquals("DCIM/Camera/a.jpg", nas.moves.last().substringAfter(" -> "))
+        assertTrue(nas.files.containsKey("DCIM/Camera/a.jpg"))
+        assertFalse(nas.files.containsKey(".trash/DCIM/Camera/a.jpg"))
+        assertEquals(putsBefore, nas.mediaPuts.size)
+        val item = nas.manifest.items.getValue(hash)
+        assertFalse(item.isDeleted)
+        assertTrue(item.updatedAtMillis > 2_000)
+
+        // The next sync brings it back to this phone, by download, and the row is live again.
+        now += 1_000
+        val sync = completed(phone.sync(nas))
+        assertEquals(1, sync.summary.downloaded)
+        assertEquals(1, phone.source.files.count { it.name == "a.jpg" && it.path == "DCIM/Camera/" })
+        assertEquals(MediaSyncState.SYNCED, phone.row("a.jpg").syncState)
+        assertFalse(phone.row("a.jpg").userDeleted)
+        assertEquals(putsBefore, nas.mediaPuts.size)
+    }
+
+    @Test
+    fun `restore - the other device gets it back too`() = runTest {
+        val phone = phone()
+        val tablet = phone()
+        val file = phone.addFile("a.jpg", 500)
+        phone.library(19)
+        phone.sync(nas)
+        tablet.sync(nas) // the tablet now has everything
+        val hash = fastHash(file.content)
+        now += 1_000
+        phone.repository.deleteItems(listOf(hash))
+        now += 1_000
+        phone.sync(nas)
+        now += 1_000
+        tablet.sync(nas) // the delete reaches the tablet
+        assertTrue(tablet.source.files.none { it.name == "a.jpg" })
+
+        now += 1_000
+        phone.engine.restore(nas, listOf(hash))
+        now += 1_000
+        tablet.sync(nas)
+
+        assertEquals(1, tablet.source.files.count { it.name == "a.jpg" })
+        assertEquals(MediaSyncState.SYNCED, tablet.row("a.jpg").syncState)
+    }
+
+    @Test
+    fun `restore - a name now used by another file keeps both`() = runTest {
+        val phone = phone()
+        val hash = phone.uploadAndDelete("a.jpg", 500)
+        // A different photo with the same name takes the free place on the NAS.
+        phone.addFile("a.jpg", 501)
+        now += 1_000
+        phone.sync(nas)
+
+        val result = phone.engine.restore(nas, listOf(hash))
+
+        assertEquals(1, result.restored)
+        assertEquals(1, result.renamed)
+        assertTrue(nas.files.containsKey("DCIM/Camera/a.jpg"))
+        assertTrue(nas.files.containsKey("DCIM/Camera/a (1).jpg"))
+        assertEquals("a (1).jpg", nas.manifest.items.getValue(hash).displayName)
+    }
+
+    @Test
+    fun `restore - an item missing from the NAS trash is reported and left alone`() = runTest {
+        val phone = phone()
+        val hash = phone.uploadAndDelete("a.jpg", 500)
+        nas.files.remove(".trash/DCIM/Camera/a.jpg")
+
+        val result = phone.engine.restore(nas, listOf(hash))
+
+        assertEquals(0, result.restored)
+        assertEquals(listOf("a.jpg"), result.notInTrash)
+        assertTrue(nas.manifest.items.getValue(hash).isDeleted)
+    }
+
+    @Test
+    fun `restore - finds a copy the NAS renamed because an older file was already in the trash`() = runTest {
+        val phone = phone()
+        val hash = phone.uploadAndDelete("a.jpg", 500)
+        val content = nas.files.remove(".trash/DCIM/Camera/a.jpg")!!
+        nas.files[".trash/DCIM/Camera/a (trashed 123).jpg"] = content
+        nas.files[".trash/DCIM/Camera/a.jpg"] = ByteArray(5) // an older, different file with the plain name
+
+        val result = phone.engine.restore(nas, listOf(hash))
+
+        assertEquals(1, result.restored)
+        assertArrayEquals(content, nas.files["DCIM/Camera/a.jpg"])
+        assertEquals(5, nas.files[".trash/DCIM/Camera/a.jpg"]!!.size) // the other one stays in the trash
+    }
+
+    @Test
+    fun `restore - offline changes nothing`() = runTest {
+        val phone = phone()
+        val hash = phone.uploadAndDelete("a.jpg", 500)
+        nas.reachable = false
+
+        val result = phone.engine.restore(nas, listOf(hash))
+
+        assertTrue(result.offline)
+        assertEquals(0, result.restored)
+        nas.reachable = true
+        assertTrue(nas.manifest.items.getValue(hash).isDeleted)
+        assertTrue(nas.files.containsKey(".trash/DCIM/Camera/a.jpg"))
+    }
+
+    @Test
+    fun `restore - an item that is already back is skipped quietly`() = runTest {
+        val phone = phone()
+        val hash = phone.uploadAndDelete("a.jpg", 500)
+        phone.engine.restore(nas, listOf(hash))
+        val movesBefore = nas.moves.size
+
+        val again = phone.engine.restore(nas, listOf(hash))
+
+        assertEquals(0, again.restored)
+        assertTrue(again.failed.isEmpty())
+        assertEquals(movesBefore, nas.moves.size)
+    }
+
+    @Test
+    fun `restore - many at once are not held by the safety fuse`() = runTest {
+        val phone = phone()
+        val files = phone.library(40)
+        phone.sync(nas)
+        val hashes = files.take(20).map { fastHash(it.content) }
+        now += 1_000
+        phone.repository.deleteItems(hashes)
+        now += 1_000
+        phone.sync(nas)
+        now += 1_000
+
+        val result = phone.engine.restore(nas, hashes)
+        now += 1_000
+        val sync = completed(phone.sync(nas))
+
+        assertEquals(20, result.restored)
+        assertTrue(sync.heldDeletes.isEmpty())
+        assertEquals(20, sync.summary.downloaded)
+    }
 }
