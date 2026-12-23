@@ -40,14 +40,27 @@ class SyncForegroundService : Service() {
             job = scope.launch {
                 controller.state.collect { state ->
                     when (state) {
-                        SyncState.Checking -> notify("Syncing photos", null)
+                        SyncState.Checking -> {
+                            getSystemService(android.app.NotificationManager::class.java).cancel(SyncNotifications.ALERT_ID)
+                            notify("Syncing photos", null)
+                        }
                         is SyncState.Syncing -> notify("Syncing photos", state.done to state.total)
+                        is SyncState.NasFull -> {
+                            notifyNasFull(state.remaining)
+                            stopSelf()
+                        }
                         else -> stopSelf()
                     }
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // the system drops it if notifications are not allowed
+    private fun notifyNasFull(remaining: Int) {
+        getSystemService(android.app.NotificationManager::class.java)
+            .notify(SyncNotifications.ALERT_ID, SyncNotifications.buildNasFull(this, remaining))
     }
 
     private fun notify(title: String, progress: Pair<Int, Int>?) {

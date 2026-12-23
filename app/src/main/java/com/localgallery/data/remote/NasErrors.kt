@@ -21,5 +21,7 @@ fun NasError.userMessage(): String = when (val error = this) {
     NasError.CleartextNotAllowed ->
         "That address uses plain http://, which sends your password unencrypted. Use https://, " +
             "or turn on \"Allow unencrypted connection\" below."
+    NasError.InsufficientStorage ->
+        "The NAS is out of storage space. Free up space on the NAS, then sync again."
     is NasError.Other -> error.message
 }

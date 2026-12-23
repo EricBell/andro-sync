@@ -687,6 +687,42 @@ class SyncEngineTest {
         assertEquals(2, nas.manifest.items.size)
     }
 
+    // ---- NAS out of space ----
+
+    @Test
+    fun `a full NAS stops the sync, keeps finished uploads and leaves the rest pending`() = runTest {
+        val phone = phone()
+        phone.library(5)
+        nas.roomForMediaPuts = 2
+
+        val outcome = phone.sync(nas)
+
+        assertEquals(SyncOutcome.NasFull(uploaded = 2, remaining = 3), outcome)
+        // It stopped at the first refusal: the other uploads were not each tried and reported as skipped.
+        assertEquals(2, nas.manifest.items.size)
+        assertEquals(2, phone.rows().count { it.syncState == MediaSyncState.SYNCED })
+        assertEquals(3, phone.rows().count { it.syncState == MediaSyncState.PENDING_UPLOAD })
+        assertTrue(phone.rows().none { it.syncState.isDeleted })
+
+        // Space is freed: the next run uploads the rest.
+        nas.roomForMediaPuts = null
+        val result = completed(phone.sync(nas))
+        assertEquals(3, result.summary.uploaded)
+        assertEquals(5, nas.manifest.items.size)
+    }
+
+    @Test
+    fun `a NAS that is full even for the index is reported as full, not as a generic failure`() = runTest {
+        val phone = phone()
+        phone.library(2)
+        nas.manifestFull = true
+
+        val outcome = phone.sync(nas)
+
+        assertTrue(outcome.toString(), outcome is SyncOutcome.NasFull)
+        assertTrue(phone.rows().all { it.syncState != MediaSyncState.DELETED_TOMBSTONE })
+    }
+
     @Test
     fun `an interrupted run keeps the files it already finished`() = runTest {
         val phone = phone()

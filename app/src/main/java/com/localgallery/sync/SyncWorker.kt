@@ -30,7 +30,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         controller.awaitIdle()
         return when (controller.sync(automatic = false)) {
             SyncState.Offline, is SyncState.Paused -> Result.retry() // not on Wi-Fi / home yet; try again later
-            is SyncState.Error -> Result.failure()
+            is SyncState.Error, is SyncState.NasFull -> Result.failure() // retrying won't help until space is freed
             else -> Result.success()
         }
     }

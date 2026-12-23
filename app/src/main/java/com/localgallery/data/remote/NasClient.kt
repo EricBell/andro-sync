@@ -26,6 +26,9 @@ sealed interface NasError {
     /** The URL is plain `http://` and the user has not allowed unencrypted connections. */
     data object CleartextNotAllowed : NasError
 
+    /** 507: the NAS has no space left (or the user's quota on it is used up). */
+    data object InsufficientStorage : NasError
+
     /** Anything else (unexpected status, malformed path, TLS problem that is not about trust). */
     data class Other(val message: String, val httpCode: Int? = null) : NasError
 }

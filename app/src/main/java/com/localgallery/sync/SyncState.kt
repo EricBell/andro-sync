@@ -60,6 +60,12 @@ sealed interface SyncState {
 
     data class Error(val message: String) : SyncState
 
+    /**
+     * The NAS ran out of space. [uploaded] files made it this run; [remaining] still need uploading.
+     * Nothing was lost: the rest stays pending and uploads on a sync after space is freed.
+     */
+    data class NasFull(val uploaded: Int, val remaining: Int) : SyncState
+
     /** The safety fuse paused these deletes. Nothing was deleted; the rest of the sync completed. */
     data class AwaitingDeleteConfirmation(val items: List<PendingDelete>) : SyncState
 
@@ -83,6 +89,9 @@ sealed interface SyncOutcome {
     data class Interrupted(val done: Int, val total: Int) : SyncOutcome
 
     data class Failed(val message: String) : SyncOutcome
+
+    /** The NAS has no space left. Finished work is saved; [remaining] uploads wait for space to be freed. */
+    data class NasFull(val uploaded: Int, val remaining: Int) : SyncOutcome
 }
 
 /** Options for one run. */
