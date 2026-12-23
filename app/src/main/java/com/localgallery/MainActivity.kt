@@ -12,6 +12,7 @@ import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.navigation.AppRoot
 import com.localgallery.ui.settings.FolderSelectionViewModel
+import com.localgallery.ui.settings.RecentlyDeletedViewModel
 import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.LocalGalleryTheme
 
@@ -29,6 +30,10 @@ class MainActivity : ComponentActivity() {
             (application as LocalGalleryApp).container.repository,
             (application as LocalGalleryApp).container.nasRepository,
         )
+    }
+
+    private val deletedViewModel: RecentlyDeletedViewModel by viewModels {
+        RecentlyDeletedViewModel.Factory((application as LocalGalleryApp).container.syncController)
     }
 
     private val settingsViewModel: SettingsViewModel by viewModels {
@@ -49,6 +54,7 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     settingsViewModel = settingsViewModel,
                     folderViewModel = folderViewModel,
+                    deletedViewModel = deletedViewModel,
                     windowSizeClass = calculateWindowSizeClass(this),
                 )
             }

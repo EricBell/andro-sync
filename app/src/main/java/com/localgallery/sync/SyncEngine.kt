@@ -1,6 +1,7 @@
 package com.localgallery.sync
 
 import com.localgallery.data.GalleryRepository
+import com.localgallery.data.MoveTargets
 import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaDao
 import com.localgallery.data.local.MediaEntity
@@ -52,6 +53,151 @@ class SyncEngine(
 
     suspend fun run(nas: NasClient, options: SyncOptions = SyncOptions(), onProgress: (SyncState) -> Unit = {}): SyncOutcome =
         runLock.withLock { execute(nas, options, onProgress) }
+
+    /**
+     * Deleted items the NAS index knows, inside [scope], newest deletion first. Read-only. Needs the NAS because
+     * the trash lives there; items deleted from folders that were never synced are not in it.
+     */
+    suspend fun listDeleted(nas: NasClient, scope: SyncScope): DeletedListing {
+        when (val reach = nas.checkConnection()) {
+            is NasResult.Failure ->
+                return if (reach.error.isConnectivity()) DeletedListing.Offline else DeletedListing.Failed(reach.error.userMessage())
+            is NasResult.Success -> Unit
+        }
+        val manifest = when (val fetched = fetchManifest(nas)) {
+            is Fetched.Ok -> fetched.manifest
+            is Fetched.Fail -> return DeletedListing.Failed((fetched.outcome as? SyncOutcome.Failed)?.message ?: "Could not read the NAS index.")
+        }
+        val items = manifest.items
+            .filter { (_, item) -> item.isDeleted && scope.contains(item.relativePath) }
+            .map { (hash, item) ->
+                DeletedItem(hash, item.displayName, item.relativePath, item.mimeType, item.sizeBytes, item.updatedAtMillis)
+            }
+            .sortedWith(compareByDescending<DeletedItem> { it.deletedAtMillis }.thenBy { it.displayName })
+        return DeletedListing.Items(items)
+    }
+
+    /**
+     * Brings deleted items back: each file is moved out of `.trash/` to where it was (a WebDAV MOVE, no bytes) and
+     * its index entry is marked live again, newer than the delete, so the next sync downloads it to every device.
+     * If another file now has the original name the restored one gets a numeric suffix; nothing is overwritten.
+     */
+    suspend fun restore(nas: NasClient, hashes: Collection<String>): RestoreResult = runLock.withLock {
+        when (val reach = nas.checkConnection()) {
+            is NasResult.Failure ->
+                return@withLock if (reach.error.isConnectivity()) RestoreResult(offline = true) else RestoreResult(error = reach.error.userMessage())
+            is NasResult.Success -> Unit
+        }
+        val manifest = when (val fetched = fetchManifest(nas)) {
+            is Fetched.Ok -> fetched.manifest
+            is Fetched.Fail -> return@withLock RestoreResult(error = (fetched.outcome as? SyncOutcome.Failed)?.message ?: "Could not read the NAS index.")
+        }
+        val run = Run(nas, manifest)
+        // Names in use per folder, so a restored file never takes the name of one that is live now.
+        val taken = HashMap<String, MutableSet<String>>()
+        for (item in manifest.items.values) if (!item.isDeleted) taken.getOrPut(item.relativePath) { HashSet() } += item.displayName
+
+        var restored = 0
+        var renamed = 0
+        var offline = false
+        val notInTrash = ArrayList<String>()
+        val failed = ArrayList<String>()
+        loop@ for (hash in hashes.distinct()) {
+            val item = manifest.items[hash]
+            if (item == null) {
+                failed += "An item is no longer in the NAS index."
+                continue
+            }
+            if (!item.isDeleted) continue // already back (restored on another device meanwhile)
+            val trashPath = when (val found = findInTrash(nas, item)) {
+                is TrashLookup.Found -> found.path
+                TrashLookup.Missing -> {
+                    notInTrash += item.displayName
+                    continue@loop
+                }
+                is TrashLookup.Error -> {
+                    if (found.error.isConnectivity()) {
+                        offline = true
+                        break@loop
+                    }
+                    failed += "${item.displayName}: ${found.error.userMessage()}"
+                    continue@loop
+                }
+            }
+            val names = taken.getOrPut(item.relativePath) { HashSet() }
+            var name = MoveTargets.uniqueName(item.displayName, names)
+            var attempts = 0
+            while (true) {
+                when (val moved = nas.moveFile(trashPath, item.relativePath + name)) {
+                    is NasResult.Success -> {
+                        names += name
+                        run.recordRestore(hash, item.copy(displayName = name, isDeleted = false, updatedAtMillis = clock()))
+                        restored++
+                        if (name != item.displayName) renamed++
+                        log.info("Restored from NAS trash: ${item.remotePath}" + if (name != item.displayName) " as $name" else "")
+                        break
+                    }
+                    is NasResult.Failure -> {
+                        val error = moved.error
+                        if (error is NasError.Other && error.httpCode == 412 && ++attempts < MAX_NAME_TRIES) {
+                            // A file the index does not know already uses that name: try the next suffix.
+                            names += name
+                            name = MoveTargets.uniqueName(item.displayName, names)
+                            continue
+                        }
+                        if (error.isConnectivity()) {
+                            offline = true
+                            break@loop
+                        }
+                        failed += "${item.displayName}: ${error.userMessage()}"
+                        break
+                    }
+                }
+            }
+        }
+        run.commit()?.let { failed += it }
+        RestoreResult(restored, renamed, notInTrash, failed, offline)
+    }
+
+    private sealed interface TrashLookup {
+        data class Found(val path: String) : TrashLookup
+        data object Missing : TrashLookup
+        data class Error(val error: NasError) : TrashLookup
+    }
+
+    /**
+     * Where the trashed copy of [item] is. Normally `.trash/{path}`, but when an older file with the same name was
+     * already in the trash the NAS client keeps both by renaming the newer one (`name (trashed 123).jpg`). So list the
+     * trash folder, keep names that fit and have the right size, and when several fit compare checksums.
+     */
+    private suspend fun findInTrash(nas: NasClient, item: ManifestItem): TrashLookup {
+        val dir = ".trash/" + item.relativePath
+        val entries = when (val listed = nas.listFiles(dir)) {
+            is NasResult.Success -> listed.value
+            is NasResult.Failure -> return if (listed.error is NasError.NotFound) TrashLookup.Missing else TrashLookup.Error(listed.error)
+        }
+        val dot = item.displayName.lastIndexOf('.')
+        val stem = if (dot > 0) item.displayName.substring(0, dot) else item.displayName
+        val ext = if (dot > 0) item.displayName.substring(dot) else ""
+        val candidates = entries.filter { e ->
+            !e.isDirectory && e.sizeBytes == item.sizeBytes &&
+                (e.name == item.displayName || (e.name.startsWith("$stem (trashed ") && e.name.endsWith(")$ext")))
+        }
+        val chosen = when {
+            candidates.isEmpty() -> null
+            candidates.size == 1 || item.sha256 == null -> candidates.first()
+            else -> candidates.firstOrNull { remoteSha256Of(nas, dir + it.name) == item.sha256 }
+        }
+        return chosen?.let { TrashLookup.Found(dir + it.name) } ?: TrashLookup.Missing
+    }
+
+    private suspend fun remoteSha256Of(nas: NasClient, path: String): String? {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return when (nas.getFile(path, DigestOutputStream(DiscardingOutputStream, digest))) {
+            is NasResult.Success -> digest.digest().toHex()
+            is NasResult.Failure -> null
+        }
+    }
 
     private suspend fun execute(nas: NasClient, options: SyncOptions, onProgress: (SyncState) -> Unit): SyncOutcome {
         onProgress(SyncState.Checking)
@@ -284,6 +430,11 @@ class SyncEngine(
             uploaded, downloaded, movedOnNas, movedLocally, deletedLocally, trashedOnNas, problems.toList(),
             check.missingEverywhere, check.unknownOnNas,
         )
+
+        /** Queues the index entry for a restored file; written by [commit]. */
+        fun recordRestore(hash: String, item: ManifestItem) {
+            changes[hash] = item
+        }
 
         fun problem(message: String) {
             problems += message
@@ -540,5 +691,6 @@ class SyncEngine(
 
     private companion object {
         const val COMMIT_EVERY = 20
+        const val MAX_NAME_TRIES = 20
     }
 }

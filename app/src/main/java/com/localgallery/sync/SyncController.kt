@@ -3,6 +3,7 @@ package com.localgallery.sync
 import android.content.IntentSender
 import com.localgallery.data.NasRepository
 import com.localgallery.data.local.MediaStoreSource
+import com.localgallery.data.remote.NasClient
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,36 @@ class SyncController(
     /** Starts a sync in the background. [automatic] runs (app open) are skipped if one just finished. */
     fun requestSync(automatic: Boolean, approvedDeletes: Set<String> = emptySet()) {
         scope.launch { sync(automatic, approvedDeletes) }
+    }
+
+    /** What the "Recently deleted" screen shows (needs the NAS). */
+    suspend fun loadDeleted(): DeletedListing {
+        val ready = restoreTarget()
+        if (ready.error != null) return DeletedListing.Failed(ready.error)
+        return engine.listDeleted(checkNotNull(ready.nas), ready.scope)
+    }
+
+    /** Restores deleted items from the NAS trash, then syncs so this phone downloads them straight away. */
+    suspend fun restore(hashes: Collection<String>): RestoreResult {
+        val ready = restoreTarget()
+        if (ready.error != null) return RestoreResult(error = ready.error)
+        val result = engine.restore(checkNotNull(ready.nas), hashes)
+        if (result.restored > 0) sync(automatic = false)
+        return result
+    }
+
+    private class RestoreTarget(val nas: NasClient? = null, val scope: SyncScope = SyncScope.of(emptyList()), val error: String? = null)
+
+    private suspend fun restoreTarget(): RestoreTarget {
+        val settings = nasRepository.settings.first()
+        if (!settings.isConfigured) return RestoreTarget(error = "Set up your NAS in Menu first.")
+        if (!localNetworkAllowed()) {
+            return RestoreTarget(error = "Allow local network access for this app in its settings so it can reach your NAS.")
+        }
+        val folders = nasRepository.syncedFolders.first()
+        if (folders.isEmpty()) return RestoreTarget(error = "Choose which folders to sync in Menu first.")
+        val nas = nasRepository.client(settings) ?: return RestoreTarget(error = "Set up your NAS in Menu first.")
+        return RestoreTarget(nas = nas, scope = SyncScope.of(folders))
     }
 
     /** "Check NAS": re-uploads files the NAS index lists but the NAS no longer has. Never deletes. */
