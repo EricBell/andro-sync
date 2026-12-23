@@ -1,0 +1,71 @@
+package com.localgallery.data.prefs
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.localgallery.data.remote.NasConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+/** What is saved for the NAS. [config] is null until a URL, user name and password have all been saved. */
+data class NasSettings(
+    val baseUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val allowCleartext: Boolean = false,
+    val trustedFingerprint: String? = null,
+    val lastSyncMillis: Long? = null,
+) {
+    val isConfigured: Boolean get() = baseUrl.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
+
+    fun toConfig(): NasConfig? = if (!isConfigured) null else NasConfig(baseUrl, username, password, allowCleartext, trustedFingerprint)
+
+    override fun toString() = "NasSettings(baseUrl=$baseUrl, username=$username, password=***, " +
+        "allowCleartext=$allowCleartext, trustedFingerprint=$trustedFingerprint, lastSyncMillis=$lastSyncMillis)"
+}
+
+/**
+ * NAS URL, credentials and trust choices. Everything is in Preferences DataStore; the password is stored only
+ * as ciphertext from [SecretCipher] (Android Keystore) and is decrypted on read.
+ */
+class NasSettingsStore(
+    private val dataStore: DataStore<Preferences>,
+    private val cipher: SecretCipher,
+) {
+    val settings: Flow<NasSettings> = dataStore.data.map { prefs ->
+        NasSettings(
+            baseUrl = prefs[URL].orEmpty(),
+            username = prefs[USER].orEmpty(),
+            password = prefs[PASSWORD]?.let(cipher::decrypt).orEmpty(),
+            allowCleartext = prefs[ALLOW_CLEARTEXT] ?: false,
+            trustedFingerprint = prefs[TRUSTED_FINGERPRINT],
+            lastSyncMillis = prefs[LAST_SYNC],
+        )
+    }
+
+    suspend fun save(settings: NasSettings) {
+        dataStore.edit { prefs ->
+            prefs[URL] = settings.baseUrl
+            prefs[USER] = settings.username
+            if (settings.password.isEmpty()) prefs.remove(PASSWORD) else prefs[PASSWORD] = cipher.encrypt(settings.password)
+            prefs[ALLOW_CLEARTEXT] = settings.allowCleartext
+            settings.trustedFingerprint?.let { prefs[TRUSTED_FINGERPRINT] = it } ?: prefs.remove(TRUSTED_FINGERPRINT)
+        }
+    }
+
+    suspend fun setLastSync(millis: Long) {
+        dataStore.edit { it[LAST_SYNC] = millis }
+    }
+
+    private companion object {
+        val URL = stringPreferencesKey("nas_url")
+        val USER = stringPreferencesKey("nas_user")
+        val PASSWORD = stringPreferencesKey("nas_password_enc")
+        val ALLOW_CLEARTEXT = booleanPreferencesKey("nas_allow_cleartext")
+        val TRUSTED_FINGERPRINT = stringPreferencesKey("nas_trusted_fingerprint")
+        val LAST_SYNC = longPreferencesKey("nas_last_sync")
+    }
+}

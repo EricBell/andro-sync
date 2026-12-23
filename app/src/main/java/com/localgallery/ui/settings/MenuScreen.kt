@@ -29,11 +29,30 @@ import com.localgallery.ui.theme.GalleryColors
 fun MenuScreen(
     allFilesApplicable: Boolean,
     allFilesGranted: Boolean,
+    nasSummary: String,
+    onOpenNasSettings: () -> Unit,
     onOpenAllFilesSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().background(Color.Black).statusBarsPadding().padding(start = 16.dp, top = 20.dp, end = 16.dp)) {
         Text("Menu", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 2.dp, bottom = 16.dp))
+        Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Row(
+                Modifier.padding(start = 18.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("NAS connection", fontSize = 16.sp)
+                    Text(
+                        nasSummary,
+                        fontSize = 13.sp,
+                        color = if (nasSummary == "Not set up") GalleryColors.Warn else GalleryColors.Dim,
+                    )
+                }
+                TextButton(onClick = onOpenNasSettings) { Text("Set up") }
+            }
+        }
         if (allFilesApplicable) {
             Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -54,7 +73,7 @@ fun MenuScreen(
             }
         }
         Text(
-            "NAS settings, sync log and recycle bin arrive in later milestones.",
+            "Sync log and recycle bin arrive in later milestones.",
             color = GalleryColors.Dim,
             modifier = Modifier.padding(top = 16.dp, start = 2.dp),
         )

@@ -20,13 +20,14 @@ import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.onboarding.MediaAccess
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.onboarding.PermissionsScreen
+import com.localgallery.ui.settings.SettingsViewModel
 
 /**
  * Decides between the permissions screen and the gallery. Permission state is re-read every time the app
  * resumes, so granting access from system Settings is picked up automatically.
  */
 @Composable
-fun AppRoot(viewModel: GalleryViewModel, windowSizeClass: WindowSizeClass) {
+fun AppRoot(viewModel: GalleryViewModel, settingsViewModel: SettingsViewModel, windowSizeClass: WindowSizeClass) {
     val context = LocalContext.current
     var status by remember { mutableStateOf(Permissions.read(context)) }
     var mediaDenied by remember { mutableStateOf(false) }
@@ -66,6 +67,7 @@ fun AppRoot(viewModel: GalleryViewModel, windowSizeClass: WindowSizeClass) {
     } else {
         GalleryApp(
             viewModel = viewModel,
+            settingsViewModel = settingsViewModel,
             windowSizeClass = windowSizeClass,
             allFilesGranted = status.allFiles,
             onOpenAllFilesSettings = { context.openAllFilesSettings() },

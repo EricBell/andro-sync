@@ -11,12 +11,17 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.navigation.AppRoot
+import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.LocalGalleryTheme
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: GalleryViewModel by viewModels {
         GalleryViewModel.Factory((application as LocalGalleryApp).container.repository)
+    }
+
+    private val settingsViewModel: SettingsViewModel by viewModels {
+        SettingsViewModel.Factory((application as LocalGalleryApp).container.nasRepository)
     }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -29,7 +34,11 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             LocalGalleryTheme {
-                AppRoot(viewModel = viewModel, windowSizeClass = calculateWindowSizeClass(this))
+                AppRoot(
+                    viewModel = viewModel,
+                    settingsViewModel = settingsViewModel,
+                    windowSizeClass = calculateWindowSizeClass(this),
+                )
             }
         }
     }
