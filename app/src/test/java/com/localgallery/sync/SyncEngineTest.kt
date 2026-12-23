@@ -9,6 +9,7 @@ import com.localgallery.data.local.MediaEntity
 import com.localgallery.data.local.MediaSyncState
 import com.localgallery.data.remote.ManifestCodec
 import com.localgallery.data.remote.ManifestDto
+import com.localgallery.data.remote.NasError
 import com.localgallery.data.remote.ManifestItem
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -351,7 +352,7 @@ class SyncEngineTest {
         phone.library(5)
         nas.dropAfterTransfers = 2
 
-        assertEquals(SyncOutcome.Offline, phone.sync(nas))
+        assertTrue(phone.sync(nas) is SyncOutcome.Interrupted)
         assertEquals(2, phone.rows().count { it.syncState == MediaSyncState.SYNCED })
         assertEquals(3, phone.rows().count { it.syncState == MediaSyncState.PENDING_UPLOAD })
 
@@ -646,5 +647,63 @@ class SyncEngineTest {
 
         assertEquals(1, result.summary.trashedOnNas)
         assertTrue(result.heldDeletes.isEmpty())
+    }
+
+    // ---- interrupted syncs (phone locked mid-transfer) ----
+
+    @Test
+    fun `an odd failure while the NAS has become unreachable is an interruption, not a skipped file`() = runTest {
+        val phone = phone()
+        phone.library(5)
+        // The phone locks: a transfer dies with an unclear error and the NAS can no longer be reached.
+        nas.failMediaPutWith = NasError.Other("software caused connection abort")
+        nas.onMediaPutFailed = { nas.reachable = false }
+
+        val outcome = phone.sync(nas)
+
+        assertTrue(outcome.toString(), outcome is SyncOutcome.Interrupted)
+        assertTrue(phone.rows().none { it.syncState == MediaSyncState.SYNCED })
+
+        // Back on Wi-Fi: the next run finishes everything, with no file reported as skipped.
+        nas.failMediaPutWith = null
+        nas.onMediaPutFailed = null
+        nas.reachable = true
+        val result = completed(phone.sync(nas))
+        assertTrue(result.summary.problems.toString(), result.summary.problems.isEmpty())
+        assertEquals(5, nas.manifest.items.size)
+    }
+
+    @Test
+    fun `an odd failure on one file while the NAS is still reachable is just that file skipped`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        nas.failMediaPutWith = NasError.Other("disk full on NAS")
+        nas.onMediaPutFailed = { nas.failMediaPutWith = null }
+
+        val outcome = phone.sync(nas)
+
+        val result = completed(outcome)
+        assertEquals(1, result.summary.problems.size)
+        assertEquals(2, nas.manifest.items.size)
+    }
+
+    @Test
+    fun `an interrupted run keeps the files it already finished`() = runTest {
+        val phone = phone()
+        phone.library(6)
+        nas.dropAfterTransfers = 3
+
+        val outcome = phone.sync(nas) as SyncOutcome.Interrupted
+
+        assertEquals(3, outcome.done)
+        assertEquals(6, outcome.total)
+        assertEquals(3, phone.rows().count { it.syncState == MediaSyncState.SYNCED })
+        // The NAS was already gone, so the manifest could not be saved; the next run adopts what arrived.
+        nas.dropAfterTransfers = null
+        nas.reachable = true
+        val later = completed(phone.sync(nas))
+        assertTrue(later.summary.problems.toString(), later.summary.problems.isEmpty())
+        assertEquals(6, nas.manifest.items.size)
+        assertEquals(6, nas.mediaPuts.distinct().size)
     }
 }

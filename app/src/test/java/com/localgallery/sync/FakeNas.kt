@@ -27,6 +27,9 @@ class FakeNas : NasClient {
     /** Fail uploads of media (not the manifest) with this error. */
     var failMediaPutWith: NasError? = null
 
+    /** Runs when [failMediaPutWith] makes an upload fail, e.g. to take the NAS offline at that moment. */
+    var onMediaPutFailed: (() -> Unit)? = null
+
     /** Go offline after this many successful media transfers. */
     var dropAfterTransfers: Int? = null
     private var transfers = 0
@@ -56,7 +59,7 @@ class FakeNas : NasClient {
     override suspend fun putFile(relativePath: String, upload: NasUpload, overwrite: Boolean): NasResult<Unit> {
         if (!reachable) return offline()
         val isManifest = relativePath == ManifestCodec.PATH
-        if (!isManifest) failMediaPutWith?.let { return NasResult.Failure(it) }
+        if (!isManifest) failMediaPutWith?.let { onMediaPutFailed?.invoke(); return NasResult.Failure(it) }
         if (isManifest) beforeManifestPut?.invoke()
         if (!isManifest) onMediaPut?.invoke()
         if (!overwrite && relativePath in files) return NasResult.Failure(NasError.Other("exists", 412))

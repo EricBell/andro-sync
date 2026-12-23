@@ -241,6 +241,8 @@ class GalleryViewModel(
     /** Text for a manual refresh; null when there is nothing worth saying. */
     private fun syncMessage(state: SyncState): String? = when (state) {
         SyncState.NoFoldersSelected -> "Choose which folders to sync in Menu > Folders to sync."
+        is SyncState.Paused ->
+            "Sync paused after ${state.done} of ${state.total}. It will continue when your phone is on Wi-Fi."
         SyncState.Offline -> "Your NAS isn't reachable right now. Changes will sync when you're back on your home network."
         is SyncState.Error -> "Sync problem: ${state.message}"
         is SyncState.Completed ->

@@ -8,6 +8,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -31,6 +32,8 @@ class SyncController(
     private val localNetworkAllowed: () -> Boolean,
     /** Queues a background sync (WorkManager) so an interrupted run can finish while the app is closed. */
     private val scheduleBackgroundSync: () -> Unit = {},
+    /** Keeps the app alive (foreground service + notification) while a sync runs, even with the screen locked. */
+    private val keepAlive: () -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow<SyncState>(SyncState.Idle)
     val state: StateFlow<SyncState> = mutableState
@@ -39,6 +42,14 @@ class SyncController(
     val systemDelete: StateFlow<SystemDeleteRequest?> = mutableSystemDelete
 
     private val running = AtomicBoolean(false)
+
+    /** True while a sync is in progress. */
+    val isRunning: Boolean get() = running.get()
+
+    /** Suspends until no sync is running (used by [SyncWorker] so it does the work instead of skipping it). */
+    suspend fun awaitIdle() {
+        while (running.get()) delay(IDLE_POLL_MS)
+    }
     private var lastFinishedMillis = 0L
 
     /** Starts a sync in the background. [automatic] runs (app open) are skipped if one just finished. */
@@ -72,6 +83,8 @@ class SyncController(
                 scope = SyncScope.of(folders),
             )
             if (!options.allowDeletes) log.info("First sync with this NAS: copying only, no deletes.")
+            mutableState.value = SyncState.Checking
+            keepAlive()
             val outcome = try {
                 engine.run(nas, options) { mutableState.value = it }
             } catch (e: CancellationException) {
@@ -91,6 +104,11 @@ class SyncController(
 
     private suspend fun finish(outcome: SyncOutcome): SyncState = when (outcome) {
         SyncOutcome.Offline -> SyncState.Offline
+        is SyncOutcome.Interrupted -> {
+            // Hand the rest to WorkManager: it resumes on an unmetered (Wi-Fi) network.
+            scheduleBackgroundSync()
+            SyncState.Paused(outcome.done, outcome.total)
+        }
         is SyncOutcome.Failed -> SyncState.Error(outcome.message)
         is SyncOutcome.Completed -> {
             nasRepository.recordSync(clock())
@@ -150,6 +168,7 @@ class SyncController(
     }
 
     private companion object {
+        const val IDLE_POLL_MS = 500L
         const val AUTO_SYNC_MIN_GAP_MS = 60_000L
     }
 }
