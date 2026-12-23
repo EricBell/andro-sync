@@ -53,6 +53,8 @@ import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.settings.MenuScreen
+import com.localgallery.ui.settings.FolderSelectionScreen
+import com.localgallery.ui.settings.FolderSelectionViewModel
 import com.localgallery.ui.settings.SettingsScreen
 import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.GalleryColors
@@ -74,6 +76,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
 fun GalleryApp(
     viewModel: GalleryViewModel,
     settingsViewModel: SettingsViewModel,
+    folderViewModel: FolderSelectionViewModel,
     windowSizeClass: WindowSizeClass,
     allFilesGranted: Boolean,
     onOpenAllFilesSettings: () -> Unit,
@@ -86,6 +89,9 @@ fun GalleryApp(
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
     var showNasSettings by rememberSaveable { mutableStateOf(false) }
+    var showFolders by rememberSaveable { mutableStateOf(false) }
+    val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
+    val folderSummary by folderViewModel.summary.collectAsStateWithLifecycle()
     // Android 17 needs the local-network permission before the NAS can be reached; ask when first testing.
     val appContext = LocalContext.current
     val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -146,6 +152,7 @@ fun GalleryApp(
 
     BackHandler(enabled = viewerHash == null && state.selecting) { viewModel.exitSelection() }
     BackHandler(enabled = showNasSettings && tab == Tab.Menu) { showNasSettings = false }
+    BackHandler(enabled = showFolders && tab == Tab.Menu) { showFolders = false }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxSize()) {
@@ -205,12 +212,21 @@ fun GalleryApp(
                             onDismissCertificate = settingsViewModel::dismissCertificatePrompt,
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
                         )
+                    } else if (showFolders) {
+                        FolderSelectionScreen(
+                            options = folderOptions,
+                            bottomInset = bottomInset,
+                            onBack = { showFolders = false },
+                            onToggle = folderViewModel::toggle,
+                        )
                     } else {
                         MenuScreen(
                             allFilesApplicable = Permissions.allFilesApplicable,
                             allFilesGranted = allFilesGranted,
                             nasSummary = nasSummary,
                             onOpenNasSettings = { showNasSettings = true },
+                            folderSummary = folderSummary,
+                            onOpenFolders = { showFolders = true },
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
                         )
                     }

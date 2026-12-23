@@ -562,4 +562,89 @@ class SyncEngineTest {
 
         assertTrue(outcome is SyncOutcome.Failed)
     }
+
+    // ---- folder scope ----
+
+    @Test
+    fun `scope - only the selected folder reaches the NAS`() = runTest {
+        val phone = phone()
+        phone.addFile("cam.jpg", 2)
+        phone.addFile("shot.jpg", 3, path = "Pictures/Screenshots/")
+
+        val result = completed(phone.sync(nas, SyncOptions(scope = SyncScope.of(listOf("DCIM/Camera/")))))
+
+        assertEquals(1, result.summary.uploaded)
+        assertEquals(listOf("DCIM/Camera/cam.jpg"), nas.puts.filter { !it.startsWith(".gallery_index") })
+    }
+
+    @Test
+    fun `scope - nothing selected transfers nothing`() = runTest {
+        val phone = phone()
+        phone.library(3)
+
+        val result = completed(phone.sync(nas, SyncOptions(scope = SyncScope.of(emptyList()))))
+
+        assertEquals(0, result.summary.uploaded)
+        assertTrue(nas.puts.isEmpty())
+    }
+
+    @Test
+    fun `scope - NAS photos in other folders are not downloaded`() = runTest {
+        val phone = phone()
+        remotePhoto("a.jpg", 2, path = "DCIM/Camera/")
+        remotePhoto("b.jpg", 3, path = "Pictures/Screenshots/")
+
+        completed(phone.sync(nas, SyncOptions(scope = SyncScope.of(listOf("DCIM/Camera/")))))
+
+        assertEquals(listOf("a.jpg"), phone.source.files.map { it.name })
+    }
+
+    @Test
+    fun `scope - deselecting a folder later deletes nothing on either side`() = runTest {
+        val phone = phone()
+        phone.library(20)
+        phone.sync(nas)
+        val before = nas.files.keys.toSet()
+        now += 1_000
+
+        val result = completed(phone.sync(nas, SyncOptions(scope = SyncScope.of(listOf("Elsewhere/")))))
+
+        assertEquals(0, result.summary.deletedLocally + result.summary.trashedOnNas)
+        assertEquals(20, phone.source.files.size)
+        assertEquals(before, nas.files.keys.toSet())
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `scope - moving a file out of a synced folder keeps the NAS copy and does not trigger the fuse`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        phone.source.files.first().path = "Pictures/Private/"
+        now += 1_000
+
+        val result = completed(phone.sync(nas, SyncOptions(scope = SyncScope.of(listOf("DCIM/Camera/")))))
+
+        assertTrue(result.heldDeletes.isEmpty())
+        assertTrue(nas.trashes.isEmpty())
+        assertTrue(nas.moves.isEmpty())
+        assertTrue(nas.files.containsKey("DCIM/Camera/${files.first().name}"))
+    }
+
+    @Test
+    fun `scope - the ten percent fuse counts only the selected library`() = runTest {
+        val phone = phone()
+        // 10 photos selected, 90 in a folder that is not synced: one delete is 10 percent of what is synced.
+        (1..10).forEach { phone.addFile("S_$it.jpg", it + 1) }
+        (1..90).forEach { phone.addFile("O_$it.jpg", it + 20, path = "Other/") }
+        val scope = SyncScope.of(listOf("DCIM/Camera/"))
+        phone.sync(nas, SyncOptions(scope = scope))
+        phone.source.files.remove(phone.source.files.first { it.name == "S_1.jpg" })
+        now += 1_000
+
+        val result = completed(phone.sync(nas, SyncOptions(scope = scope)))
+
+        assertEquals(1, result.summary.trashedOnNas)
+        assertTrue(result.heldDeletes.isEmpty())
+    }
 }

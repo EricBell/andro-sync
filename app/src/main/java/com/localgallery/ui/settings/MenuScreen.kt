@@ -31,6 +31,8 @@ fun MenuScreen(
     allFilesGranted: Boolean,
     nasSummary: String,
     onOpenNasSettings: () -> Unit,
+    folderSummary: String,
+    onOpenFolders: () -> Unit,
     onOpenAllFilesSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -51,6 +53,23 @@ fun MenuScreen(
                     )
                 }
                 TextButton(onClick = onOpenNasSettings) { Text("Set up") }
+            }
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Row(
+                Modifier.padding(start = 18.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Folders to sync", fontSize = 16.sp)
+                    Text(
+                        folderSummary,
+                        fontSize = 13.sp,
+                        color = if (folderSummary.startsWith("None")) GalleryColors.Warn else GalleryColors.Dim,
+                    )
+                }
+                TextButton(onClick = onOpenFolders) { Text("Choose") }
             }
         }
         if (allFilesApplicable) {

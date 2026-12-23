@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.localgallery.data.remote.NasConfig
 import kotlinx.coroutines.flow.Flow
@@ -59,6 +60,16 @@ class NasSettingsStore(
         }
     }
 
+    /**
+     * Device folders chosen for sync (`relativePath` values such as `DCIM/Camera/`). Kept apart from [NasSettings]
+     * because it describes this device, not the NAS: changing NAS or user does not reset it. Empty means nothing syncs.
+     */
+    val syncedFolders: Flow<Set<String>> = dataStore.data.map { it[SYNCED_FOLDERS] ?: emptySet() }
+
+    suspend fun setSyncedFolders(folders: Set<String>) {
+        dataStore.edit { if (folders.isEmpty()) it.remove(SYNCED_FOLDERS) else it[SYNCED_FOLDERS] = folders }
+    }
+
     suspend fun setLastSync(millis: Long) {
         dataStore.edit { it[LAST_SYNC] = millis }
     }
@@ -70,5 +81,6 @@ class NasSettingsStore(
         val ALLOW_CLEARTEXT = booleanPreferencesKey("nas_allow_cleartext")
         val TRUSTED_FINGERPRINT = stringPreferencesKey("nas_trusted_fingerprint")
         val LAST_SYNC = longPreferencesKey("nas_last_sync")
+        val SYNCED_FOLDERS = stringSetPreferencesKey("sync_folders")
     }
 }

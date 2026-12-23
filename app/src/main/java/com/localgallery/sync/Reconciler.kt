@@ -62,17 +62,28 @@ object Reconciler {
      * @param allowDeletes false on a first sync: delete actions are then left out entirely (the rows stay as they
      * are), so a first run against an existing NAS can only ever copy files.
      */
-    fun plan(rows: List<MediaEntity>, manifest: Map<String, ManifestItem>, allowDeletes: Boolean = true): List<SyncAction> {
+    fun plan(
+        rows: List<MediaEntity>,
+        manifest: Map<String, ManifestItem>,
+        allowDeletes: Boolean = true,
+        scope: SyncScope = SyncScope.all(),
+    ): List<SyncAction> {
         val byHash = rows.associateBy { it.contentHash }
         val actions = ArrayList<SyncAction>()
         for (hash in (byHash.keys + manifest.keys).sorted()) {
-            decide(hash, byHash[hash], manifest[hash], allowDeletes)?.let(actions::add)
+            decide(hash, byHash[hash], manifest[hash], allowDeletes, scope)?.let(actions::add)
         }
         return actions
     }
 
-    private fun decide(hash: String, r: MediaEntity?, m: ManifestItem?, allowDeletes: Boolean): SyncAction? {
-        if (r == null) return if (m != null && !m.isDeleted) SyncAction.Download(hash, m, null) else null
+    private fun decide(hash: String, r: MediaEntity?, m: ManifestItem?, allowDeletes: Boolean, scope: SyncScope): SyncAction? {
+        if (r == null) {
+            // Only bring NAS items into folders the user chose to sync.
+            return if (m != null && !m.isDeleted && scope.contains(m.relativePath)) SyncAction.Download(hash, m, null) else null
+        }
+        // A file outside the chosen folders is not sync's business, whatever the NAS says about it. This is also
+        // what makes moving a file out of a synced folder harmless: it just stops being tracked, never "deleted".
+        if (!scope.contains(r.relativePath)) return null
 
         return when (r.syncState) {
             MediaSyncState.PENDING_DELETE -> when {
@@ -84,17 +95,18 @@ object Reconciler {
             MediaSyncState.DELETED_TOMBSTONE -> when {
                 m == null || m.isDeleted -> null
                 // Someone re-added it on another device after we deleted it.
-                m.updatedAtMillis > (r.deletedAtMillis ?: r.updatedAtMillis) -> SyncAction.Download(hash, m, r)
+                m.updatedAtMillis > (r.deletedAtMillis ?: r.updatedAtMillis) ->
+                    if (scope.contains(m.relativePath)) SyncAction.Download(hash, m, r) else null
                 // We deleted it but the NAS never heard (interrupted sync): finish the job.
                 allowDeletes -> SyncAction.TrashRemote(r, m)
                 else -> null
             }
 
-            else -> decideLive(r, m, allowDeletes)
+            else -> decideLive(r, m, allowDeletes, scope)
         }
     }
 
-    private fun decideLive(r: MediaEntity, m: ManifestItem?, allowDeletes: Boolean): SyncAction? {
+    private fun decideLive(r: MediaEntity, m: ManifestItem?, allowDeletes: Boolean, scope: SyncScope): SyncAction? {
         if (r.mediaStoreId == null) return m?.takeIf { !it.isDeleted }?.let { SyncAction.Download(r.contentHash, it, r) }
         if (m == null) return SyncAction.Upload(r)
 
@@ -109,6 +121,14 @@ object Reconciler {
         }
 
         val samePlace = r.relativePath == m.relativePath && r.displayName == m.displayName
+        // The NAS copy sits in a folder this device does not sync: never pull the local file out of its folder.
+        if (!samePlace && !scope.contains(m.relativePath)) {
+            return when (r.syncState) {
+                MediaSyncState.PENDING_UPLOAD -> SyncAction.MarkSynced(r, m)
+                MediaSyncState.PENDING_MOVE -> SyncAction.MoveRemote(r, m)
+                else -> null
+            }
+        }
         return when (r.syncState) {
             MediaSyncState.PENDING_MOVE -> when {
                 samePlace -> SyncAction.MarkSynced(r, m)

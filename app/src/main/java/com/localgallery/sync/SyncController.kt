@@ -57,6 +57,11 @@ class SyncController(
                 log.warn("Local network access is not allowed for this app, so the NAS cannot be reached.")
                 return set(SyncState.Error("Allow local network access for this app in its settings so it can reach your NAS."))
             }
+            val folders = nasRepository.syncedFolders.first()
+            if (folders.isEmpty()) {
+                log.info("No folders are selected for sync, so nothing was synced.")
+                return set(SyncState.NoFoldersSelected)
+            }
             val nas = nasRepository.client(settings) ?: return set(SyncState.NotConfigured)
 
             // Until one sync has finished against this NAS, only copy files; never delete anything.
@@ -64,6 +69,7 @@ class SyncController(
                 fullAccess = fullAccess(),
                 allowDeletes = settings.lastSyncMillis != null,
                 approvedDeletes = approvedDeletes,
+                scope = SyncScope.of(folders),
             )
             if (!options.allowDeletes) log.info("First sync with this NAS: copying only, no deletes.")
             val outcome = try {

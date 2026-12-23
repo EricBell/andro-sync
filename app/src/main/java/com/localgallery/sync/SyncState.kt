@@ -41,6 +41,9 @@ sealed interface SyncState {
     /** No NAS has been set up yet. */
     data object NotConfigured : SyncState
 
+    /** A NAS is set up but no folders are chosen, so there is nothing to sync. */
+    data object NoFoldersSelected : SyncState
+
     data object Checking : SyncState
 
     data class Syncing(val done: Int, val total: Int, val step: String) : SyncState
@@ -80,6 +83,8 @@ data class SyncOptions(
     val allowDeletes: Boolean = true,
     /** Hashes of held-back deletes the user explicitly confirmed; they bypass the safety fuse. */
     val approvedDeletes: Set<String> = emptySet(),
+    /** Only files in these folders take part. */
+    val scope: SyncScope = SyncScope.all(),
 )
 
 internal fun MediaEntity.toManifestItem(updatedAt: Long, sha256: String?) = ManifestItem(

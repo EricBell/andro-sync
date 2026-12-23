@@ -11,6 +11,7 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.navigation.AppRoot
+import com.localgallery.ui.settings.FolderSelectionViewModel
 import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.LocalGalleryTheme
 
@@ -20,6 +21,13 @@ class MainActivity : ComponentActivity() {
         GalleryViewModel.Factory(
             (application as LocalGalleryApp).container.repository,
             (application as LocalGalleryApp).container.syncController,
+        )
+    }
+
+    private val folderViewModel: FolderSelectionViewModel by viewModels {
+        FolderSelectionViewModel.Factory(
+            (application as LocalGalleryApp).container.repository,
+            (application as LocalGalleryApp).container.nasRepository,
         )
     }
 
@@ -40,6 +48,7 @@ class MainActivity : ComponentActivity() {
                 AppRoot(
                     viewModel = viewModel,
                     settingsViewModel = settingsViewModel,
+                    folderViewModel = folderViewModel,
                     windowSizeClass = calculateWindowSizeClass(this),
                 )
             }
