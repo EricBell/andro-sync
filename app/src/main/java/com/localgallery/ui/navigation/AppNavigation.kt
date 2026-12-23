@@ -58,6 +58,7 @@ import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.settings.MenuScreen
 import com.localgallery.ui.settings.RecentlyDeletedScreen
+import com.localgallery.ui.settings.SyncLogScreen
 import com.localgallery.ui.settings.RecentlyDeletedViewModel
 import com.localgallery.ui.settings.FolderSelectionScreen
 import com.localgallery.ui.settings.FolderSelectionViewModel
@@ -100,6 +101,8 @@ fun GalleryApp(
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
     var showNasSettings by rememberSaveable { mutableStateOf(false) }
     var showDeleted by rememberSaveable { mutableStateOf(false) }
+    var showLog by rememberSaveable { mutableStateOf(false) }
+    val logEntries by viewModel.logEntries.collectAsStateWithLifecycle()
     var pendingEdit by remember { mutableStateOf<PendingEdit?>(null) }
     var showFolders by rememberSaveable { mutableStateOf(false) }
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
@@ -189,6 +192,7 @@ fun GalleryApp(
     BackHandler(enabled = showNasSettings && tab == Tab.Menu) { showNasSettings = false }
     BackHandler(enabled = showFolders && tab == Tab.Menu) { showFolders = false }
     BackHandler(enabled = showDeleted && tab == Tab.Menu) { showDeleted = false }
+    BackHandler(enabled = showLog) { showLog = false }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxSize()) {
@@ -196,7 +200,9 @@ fun GalleryApp(
                 GalleryNavRail(selected = tab, onSelect = { tab = it })
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                when (tab) {
+                if (showLog) {
+                    SyncLogScreen(entries = logEntries, bottomInset = bottomInset, onBack = { showLog = false })
+                } else when (tab) {
                     Tab.Pictures -> GalleryScreen(
                         state = state,
                         columns = columns,
@@ -219,6 +225,7 @@ fun GalleryApp(
                         onDeleteSelection = { pendingEdit = PendingEdit(move = false, hashes = state.selection, fromViewer = false) },
                         onDismissMessage = viewModel::dismissMessage,
                         onAllowAll = onOpenAppSettings,
+                        onOpenSyncLog = { showLog = true },
                     )
                     Tab.Albums -> AlbumsScreen(
                         albums = albums,
@@ -283,6 +290,7 @@ fun GalleryApp(
                             checkNasResult = checkResult,
                             onCheckNas = viewModel::checkNas,
                             onOpenRecentlyDeleted = { showDeleted = true },
+                            onOpenSyncLog = { showLog = true },
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
                         )
                     }

@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.localgallery.data.MediaItem
+import com.localgallery.sync.PillKind
+import com.localgallery.sync.SyncPill
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
 
@@ -86,6 +88,7 @@ fun GalleryScreen(
     onDeleteSelection: () -> Unit,
     onDismissMessage: () -> Unit,
     onAllowAll: () -> Unit,
+    onOpenSyncLog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -104,7 +107,7 @@ fun GalleryScreen(
                 }
             }
             if (state.limitedAccess) LimitedAccessBanner(onAllowAll)
-            state.storageWarning?.let { StorageBanner(it) }
+            state.pill?.let { StatusPill(it, onOpenSyncLog) }
             state.message?.let { MessageBanner(it, onDismissMessage) }
 
             PullToRefreshBox(
@@ -319,14 +322,29 @@ private fun LimitedAccessBanner(onAllowAll: () -> Unit) {
     }
 }
 
+/** One line of sync status; tapping it opens the sync log. */
 @Composable
-private fun StorageBanner(text: String) {
+private fun StatusPill(pill: SyncPill, onClick: () -> Unit) {
+    val color = when (pill.kind) {
+        PillKind.NEUTRAL, PillKind.BUSY -> GalleryColors.Dim
+        PillKind.OK -> GalleryColors.Ok
+        PillKind.WARN -> GalleryColors.Warn
+        PillKind.ERROR -> GalleryColors.Error
+    }
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = GalleryColors.CardHigh,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Text(text, fontSize = 13.sp, color = GalleryColors.Warn, modifier = Modifier.padding(16.dp, 12.dp))
+        Text(
+            pill.text,
+            fontSize = 13.sp,
+            color = color,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
     }
 }
 

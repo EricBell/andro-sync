@@ -724,6 +724,22 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `an error message that quotes the NAS address is redacted in the log`() = runTest {
+        val phone = phone()
+        phone.library(1)
+        phone.log.setSecrets(listOf("https://nas.example.lan:5006/Photos", "nas.example.lan", "hunter2pw"))
+        nas.failMediaPutWith = NasError.Other("cannot PUT https://nas.example.lan:5006/Photos/a.jpg (hunter2pw)")
+        nas.onMediaPutFailed = { nas.failMediaPutWith = null }
+
+        phone.sync(nas)
+
+        val text = phone.log.entries.value.joinToString("\n") { it.message }
+        assertTrue(text, text.contains("cannot PUT"))
+        assertFalse(text, text.contains("nas.example.lan"))
+        assertFalse(text, text.contains("hunter2pw"))
+    }
+
+    @Test
     fun `an interrupted run keeps the files it already finished`() = runTest {
         val phone = phone()
         phone.library(6)

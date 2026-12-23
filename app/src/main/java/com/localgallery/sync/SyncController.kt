@@ -3,6 +3,7 @@ package com.localgallery.sync
 import android.content.IntentSender
 import com.localgallery.data.NasRepository
 import com.localgallery.data.local.MediaStoreSource
+import com.localgallery.data.prefs.NasSettings
 import com.localgallery.data.remote.NasClient
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
@@ -10,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -41,6 +43,12 @@ class SyncController(
 
     private val mutableSystemDelete = MutableStateFlow<SystemDeleteRequest?>(null)
     val systemDelete: StateFlow<SystemDeleteRequest?> = mutableSystemDelete
+
+    /** What the last sync ended with (survives restarts), for the status pill. */
+    val lastSync: Flow<LastSync> = nasRepository.lastSync
+
+    /** The sync log, for the Sync log screen. */
+    val logEntries: StateFlow<List<LogEntry>> = log.entries
 
     private val running = AtomicBoolean(false)
 
@@ -78,6 +86,7 @@ class SyncController(
 
     private suspend fun restoreTarget(): RestoreTarget {
         val settings = nasRepository.settings.first()
+        hideSecrets(settings)
         if (!settings.isConfigured) return RestoreTarget(error = "Set up your NAS in Menu first.")
         if (!localNetworkAllowed()) {
             return RestoreTarget(error = "Allow local network access for this app in its settings so it can reach your NAS.")
@@ -86,6 +95,12 @@ class SyncController(
         if (folders.isEmpty()) return RestoreTarget(error = "Choose which folders to sync in Menu first.")
         val nas = nasRepository.client(settings) ?: return RestoreTarget(error = "Set up your NAS in Menu first.")
         return RestoreTarget(nas = nas, scope = SyncScope.of(folders))
+    }
+
+    /** The log must never contain the NAS address or credentials, whatever an error message happens to quote. */
+    private fun hideSecrets(settings: NasSettings) {
+        val host = try { java.net.URI(settings.baseUrl.trim()).host } catch (_: Exception) { null }
+        log.setSecrets(listOfNotNull(settings.baseUrl, host, settings.username, settings.password))
     }
 
     /** "Check NAS": re-uploads files the NAS index lists but the NAS no longer has. Never deletes. */
@@ -97,6 +112,7 @@ class SyncController(
         try {
             if (automatic && clock() - lastFinishedMillis < AUTO_SYNC_MIN_GAP_MS) return mutableState.value
             val settings = nasRepository.settings.first()
+            hideSecrets(settings)
             if (!settings.isConfigured) return set(SyncState.NotConfigured)
             if (!localNetworkAllowed()) {
                 log.warn("Local network access is not allowed for this app, so the NAS cannot be reached.")
@@ -146,9 +162,12 @@ class SyncController(
             SyncState.Paused(outcome.done, outcome.total)
         }
         is SyncOutcome.Failed -> SyncState.Error(outcome.message)
-        is SyncOutcome.NasFull -> SyncState.NasFull(outcome.uploaded, outcome.remaining)
+        is SyncOutcome.NasFull -> {
+            nasRepository.recordNasFull(outcome.remaining)
+            SyncState.NasFull(outcome.uploaded, outcome.remaining)
+        }
         is SyncOutcome.Completed -> {
-            nasRepository.recordSync(clock())
+            nasRepository.recordSync(clock(), outcome.summary.problems.size)
             if (outcome.needsSystemDelete.isNotEmpty()) offerSystemDelete(outcome.needsSystemDelete)
             if (outcome.heldDeletes.isNotEmpty()) {
                 SyncState.AwaitingDeleteConfirmation(outcome.heldDeletes)

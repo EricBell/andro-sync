@@ -37,6 +37,7 @@ fun MenuScreen(
     checkNasResult: String?,
     onCheckNas: () -> Unit,
     onOpenRecentlyDeleted: () -> Unit,
+    onOpenSyncLog: () -> Unit,
     onOpenAllFilesSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -105,6 +106,19 @@ fun MenuScreen(
                     Text("Bring back photos from the NAS trash.", fontSize = 13.sp, color = GalleryColors.Dim)
                 }
                 TextButton(onClick = onOpenRecentlyDeleted) { Text("Open") }
+            }
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Row(
+                Modifier.padding(start = 18.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sync log", fontSize = 16.sp)
+                    Text("What sync did, and why anything was skipped.", fontSize = 13.sp, color = GalleryColors.Dim)
+                }
+                TextButton(onClick = onOpenSyncLog) { Text("Open") }
             }
         }
         if (allFilesApplicable) {
