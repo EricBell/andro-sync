@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +83,7 @@ fun GalleryScreen(
     onSelectAll: () -> Unit,
     onShareSelection: () -> Unit,
     onDismissMessage: () -> Unit,
+    onAllowAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -99,6 +101,7 @@ fun GalleryScreen(
                     FolderChips(state, onSelectFolder)
                 }
             }
+            if (state.limitedAccess) LimitedAccessBanner(onAllowAll)
             state.message?.let { MessageBanner(it, onDismissMessage) }
 
             PullToRefreshBox(
@@ -110,11 +113,20 @@ fun GalleryScreen(
                     !state.loaded -> CenteredStatus { CircularProgressIndicator() }
                     state.visibleItems.isEmpty() -> CenteredStatus {
                         Text(
-                            text = if (state.totalCount == 0) "No photos or videos yet" else "Nothing in this folder",
+                            text = when {
+                                state.totalCount > 0 -> "Nothing in this folder"
+                                state.limitedAccess -> "No photos are shared with this app yet. Allow all to see your library."
+                                else -> "No photos or videos yet"
+                            },
                             color = GalleryColors.Dim,
+                            modifier = Modifier.padding(horizontal = 32.dp),
                         )
                     }
-                    else -> MediaGrid(state, columns, bottomInset, onOpen, onLongPress, onToggleSelect)
+                    // Keyed on the access level: thumbnails that failed to load while access was limited would
+                    // otherwise stay blank after the user allows all, because finished requests are not retried.
+                    else -> key(state.limitedAccess) {
+                        MediaGrid(state, columns, bottomInset, onOpen, onLongPress, onToggleSelect)
+                    }
                 }
             }
         }
@@ -279,6 +291,25 @@ private fun FolderChips(state: GalleryUiState, onSelectFolder: (String?) -> Unit
                 onClick = { onSelectFolder(folder.relativePath) },
                 label = { Text("${folder.name} ${folder.count}") },
             )
+        }
+    }
+}
+
+@Composable
+private fun LimitedAccessBanner(onAllowAll: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GalleryColors.CardHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Only some photos are visible.",
+                fontSize = 13.sp,
+                color = GalleryColors.Warn,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onAllowAll) { Text("Allow all") }
         }
     }
 }

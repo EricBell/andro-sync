@@ -52,6 +52,8 @@ data class ScanResult(
     val errors: List<String> = emptyList(),
     /** True when the scan found nothing at all while rows exist, so deletions were not recorded. */
     val deletionsSkipped: Boolean = false,
+    /** True when the scan ran with limited (selected-photos-only) access, so nothing was tombstoned. */
+    val partialAccess: Boolean = false,
 )
 
 fun folderNameOf(relativePath: String): String =
@@ -88,10 +90,13 @@ class GalleryRepository(
      * - a changed path/name keeps the same row (identity is the hash, so nothing is re-uploaded) and a
      *   previously synced row becomes `PENDING_MOVE`;
      * - files that disappeared are tombstoned (`PENDING_DELETE` + `deletedAtMillis`), never hard-deleted.
+     *
+     * With [fullAccess] false (user shared only selected photos) the scan sees a partial library, which is not
+     * evidence of deletion, so nothing is tombstoned.
      */
-    suspend fun refresh(): ScanResult = scanMutex.withLock { scan() }
+    suspend fun refresh(fullAccess: Boolean = true): ScanResult = scanMutex.withLock { scan(fullAccess) }
 
-    private suspend fun scan(): ScanResult {
+    private suspend fun scan(fullAccess: Boolean): ScanResult {
         val scanned = mediaStore.queryAll()
         val linked = dao.getAllLinked()
         val byMediaStoreId = linked.associateBy { it.mediaStoreId }
@@ -162,7 +167,7 @@ class GalleryRepository(
         val missing = linked.filter { it.contentHash !in seenHashes && !it.syncState.isDeleted }
         val deletionsSkipped = scanned.isEmpty() && linked.isNotEmpty()
         var tombstoned = 0
-        if (!deletionsSkipped && missing.isNotEmpty()) {
+        if (fullAccess && !deletionsSkipped && missing.isNotEmpty()) {
             dao.upsertAll(
                 missing.map {
                     it.copy(
@@ -175,7 +180,7 @@ class GalleryRepository(
             tombstoned = missing.size
         }
 
-        return ScanResult(added, updated, tombstoned, duplicates, errors, deletionsSkipped)
+        return ScanResult(added, updated, tombstoned, duplicates, errors, deletionsSkipped, partialAccess = !fullAccess)
     }
 
     private suspend fun hashOf(s: ScannedMedia): String = withContext(ioDispatcher) {

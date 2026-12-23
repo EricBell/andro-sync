@@ -7,6 +7,7 @@ import com.localgallery.data.Album
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.MediaItem
 import com.localgallery.data.ScanResult
+import com.localgallery.ui.onboarding.MediaAccess
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -35,6 +36,8 @@ data class GalleryUiState(
     /** False until the first device scan finishes, so we can tell "still loading" from "no media". */
     val loaded: Boolean = false,
     val message: String? = null,
+    /** True when the user shared only selected photos, so the grid is a partial view of the library. */
+    val limitedAccess: Boolean = false,
 ) {
     /** Items currently shown, in display order. The viewer pages through exactly this list. */
     val visibleItems: List<MediaItem> by lazy(LazyThreadSafetyMode.NONE) { sections.flatMap { it.items } }
@@ -48,6 +51,7 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
     private val refreshing = MutableStateFlow(false)
     private val firstScanDone = MutableStateFlow(false)
     private val message = MutableStateFlow<String?>(null)
+    private val mediaAccess = MutableStateFlow(MediaAccess.DENIED)
 
     private var started = false
 
@@ -82,10 +86,14 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
         val refreshing: Boolean,
         val loaded: Boolean,
         val message: String?,
+        val limitedAccess: Boolean,
     )
 
-    private val status = combine(selecting, selection, refreshing, firstScanDone, message) { sel, picked, ref, done, msg ->
-        Status(sel, picked, ref, done, msg)
+    private val status = combine(
+        combine(selecting, selection, refreshing) { sel, picked, ref -> Triple(sel, picked, ref) },
+        combine(firstScanDone, message, mediaAccess) { done, msg, access -> Triple(done, msg, access) },
+    ) { (sel, picked, ref), (done, msg, access) ->
+        Status(sel, picked, ref, done, msg, limitedAccess = access == MediaAccess.LIMITED)
     }
 
     val uiState: StateFlow<GalleryUiState> = combine(browse, status) { b, s ->
@@ -99,27 +107,39 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
             isRefreshing = s.refreshing,
             loaded = s.loaded,
             message = s.message,
+            limitedAccess = s.limitedAccess,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GalleryUiState())
 
-    /** Call once media permission is held: runs the first scan and keeps the library in step with the device. */
+    /**
+     * Call whenever the media access level is (re)read. The first time access is not [MediaAccess.DENIED] this
+     * runs the first scan and starts following device changes. Any later change of level (for example limited
+     * to full after the user opens Settings) rescans automatically, so no manual refresh is needed.
+     */
     @OptIn(FlowPreview::class)
-    fun onMediaPermissionGranted() {
-        if (started) return
-        started = true
-        refresh()
-        viewModelScope.launch {
-            repository.deviceChanges().debounce(CHANGE_DEBOUNCE_MS).collect { refresh() }
+    fun onMediaAccessChanged(access: MediaAccess) {
+        val previous = mediaAccess.value
+        mediaAccess.value = access
+        if (access == MediaAccess.DENIED) return
+        if (!started) {
+            started = true
+            refresh()
+            viewModelScope.launch {
+                repository.deviceChanges().debounce(CHANGE_DEBOUNCE_MS).collect { refresh() }
+            }
+        } else if (access != previous) {
+            refresh()
         }
     }
 
     /** Pull-to-refresh. In Milestone 1 this re-reads the device only; NAS sync arrives in Milestone 3. */
     fun refresh() {
         if (refreshing.value) return
+        if (mediaAccess.value == MediaAccess.DENIED) return
         viewModelScope.launch {
             refreshing.value = true
             try {
-                message.value = summarize(repository.refresh())
+                message.value = summarize(repository.refresh(fullAccess = mediaAccess.value == MediaAccess.FULL))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -170,6 +190,7 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
     }
 
     private fun summarize(result: ScanResult): String? = when {
+        result.partialAccess -> null // the limited-access banner already explains this
         result.errors.isNotEmpty() ->
             "${result.errors.size} file(s) couldn't be read and were skipped. First: ${result.errors.first()}"
         result.deletionsSkipped -> "The device reported no media, so existing items were kept."

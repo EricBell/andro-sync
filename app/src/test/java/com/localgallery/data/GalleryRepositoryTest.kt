@@ -233,6 +233,36 @@ class GalleryRepositoryTest {
     }
 
     @Test
+    fun `a limited-access scan never tombstones files it cannot see`() = runTest {
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        source.files += FakeFile(2, "b.jpg", "DCIM/Camera/", bytes(4))
+        val repo = repo()
+        repo.refresh()
+        // The user later shares only photo A: B is hidden from us, not deleted.
+        source.files.removeAll { it.id == 2L }
+
+        val result = repo.refresh(fullAccess = false)
+
+        assertTrue(result.partialAccess)
+        assertEquals(0, result.tombstoned)
+        assertTrue(rows().all { it.syncState == MediaSyncState.PENDING_UPLOAD })
+        assertEquals(2, rows().size)
+
+        // Once full access is back and B is genuinely gone, it is tombstoned as usual.
+        assertEquals(1, repo.refresh(fullAccess = true).tombstoned)
+    }
+
+    @Test
+    fun `a limited-access scan still adds the files it can see`() = runTest {
+        source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+
+        val result = repo().refresh(fullAccess = false)
+
+        assertEquals(1, result.added)
+        assertEquals(1, rows().size)
+    }
+
+    @Test
     fun `identical content in two places is one row and stays stable across scans`() = runTest {
         val content = bytes(7)
         source.files += FakeFile(1, "a.jpg", "DCIM/Camera/", content)
