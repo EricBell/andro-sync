@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -87,6 +88,8 @@ class FakeMediaStoreSource : MediaStoreSource {
     var rejectFolders = false
     /** When set, downloaded bytes are corrupted after being written. */
     var corruptOnCreate = false
+    /** When set, move() throws like Android does for a file this app may not change. */
+    var failMoves = false
 
     override suspend fun queryAll() = files.map { it.toScanned() }
     override fun uriFor(mediaStoreId: Long, isVideo: Boolean) = "content://fake/${if (isVideo) "v" else "i"}/$mediaStoreId"
@@ -124,6 +127,7 @@ class FakeMediaStoreSource : MediaStoreSource {
     }
 
     override suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String) {
+        if (failMoves) throw SecurityException("not allowed to move")
         val file = files.first { it.id == mediaStoreId }
         moves += "${file.path}${file.name} -> $relativePath$displayName"
         file.path = relativePath
@@ -424,5 +428,158 @@ class GalleryRepositoryTest {
         assertEquals(2, albums.first().itemCount)
         assertEquals("new.jpg", albums.first().cover.displayName)
         assertNotNull(albums.single { it.name == "Screenshots" })
+    }
+
+    // ---- Milestone 4: edits made in the app ----
+
+    private suspend fun GalleryRepository.scanned(vararg files: FakeFile): List<String> {
+        source.files += files
+        refresh()
+        return files.map { f -> rows().single { it.mediaStoreId == f.id }.contentHash }
+    }
+
+    @Test
+    fun `deleting in the app removes the file and keeps a flagged tombstone row`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+        now += 500
+
+        val outcome = repo.deleteItems(listOf(hash))
+
+        assertEquals(1, outcome.deleted)
+        assertTrue(source.files.isEmpty())
+        val row = rows().single()
+        assertEquals(MediaSyncState.PENDING_DELETE, row.syncState)
+        assertTrue(row.userDeleted)
+        assertEquals(now, row.deletedAtMillis)
+        assertTrue(repo.items.first().isEmpty())
+    }
+
+    @Test
+    fun `a failed delete leaves the row untouched and says why`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+        source.deleteResult = DeleteResult.Failed("disk error")
+
+        val outcome = repo.deleteItems(listOf(hash))
+
+        assertEquals(0, outcome.deleted)
+        assertEquals(1, outcome.failed.size)
+        assertTrue(outcome.failed.single().contains("disk error"))
+        assertEquals(MediaSyncState.PENDING_UPLOAD, rows().single().syncState)
+    }
+
+    @Test
+    fun `a deleted file that comes back is no longer a deliberate delete`() = runTest {
+        val repo = repo()
+        val file = FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3))
+        val (hash) = repo.scanned(file)
+        repo.deleteItems(listOf(hash))
+        source.files += file // restored from somewhere
+
+        repo.refresh()
+
+        val row = rows().single()
+        assertEquals(MediaSyncState.PENDING_UPLOAD, row.syncState)
+        assertFalse(row.userDeleted)
+        assertNull(row.deletedAtMillis)
+    }
+
+    @Test
+    fun `moving in the app changes the location and queues a move for a synced file`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+        dao.upsertAll(listOf(dao.get(hash)!!.copy(syncState = MediaSyncState.SYNCED)))
+        now += 500
+
+        val outcome = repo.moveItems(listOf(hash), "Pictures/Trips")
+
+        assertEquals(1, outcome.moved)
+        val row = rows().single()
+        assertEquals("Pictures/Trips/", row.relativePath)
+        assertEquals(MediaSyncState.PENDING_MOVE, row.syncState)
+        assertEquals(now, row.updatedAtMillis)
+        assertEquals(listOf("DCIM/Camera/a.jpg -> Pictures/Trips/a.jpg"), source.moves)
+        // The next scan must see this as already done, not as a second move.
+        repo.refresh()
+        assertEquals(1, source.moves.size)
+        assertEquals(MediaSyncState.PENDING_MOVE, rows().single().syncState)
+    }
+
+    @Test
+    fun `a never-synced file stays PENDING_UPLOAD after a move`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+
+        repo.moveItems(listOf(hash), "Pictures/")
+
+        assertEquals(MediaSyncState.PENDING_UPLOAD, rows().single().syncState)
+    }
+
+    @Test
+    fun `moving into a folder that already has that name adds a suffix instead of overwriting`() = runTest {
+        val repo = repo()
+        val (a, b) = repo.scanned(
+            FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)),
+            FakeFile(2, "a.jpg", "Pictures/Trips/", bytes(5)),
+        )
+
+        val outcome = repo.moveItems(listOf(a), "Pictures/Trips/")
+
+        assertEquals(1, outcome.moved)
+        assertEquals(1, outcome.renamed)
+        assertEquals("a (1).jpg", dao.get(a)!!.displayName)
+        assertEquals("a.jpg", dao.get(b)!!.displayName)
+    }
+
+    @Test
+    fun `moving several files with the same name keeps them all`() = runTest {
+        val repo = repo()
+        val (a, b) = repo.scanned(
+            FakeFile(1, "x.jpg", "DCIM/One/", bytes(3)),
+            FakeFile(2, "x.jpg", "DCIM/Two/", bytes(5)),
+        )
+
+        val outcome = repo.moveItems(listOf(a, b), "Pictures/")
+
+        assertEquals(2, outcome.moved)
+        assertEquals(setOf("x.jpg", "x (1).jpg"), listOf(a, b).map { dao.get(it)!!.displayName }.toSet())
+    }
+
+    @Test
+    fun `moving into the folder a file is already in does nothing`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+
+        val outcome = repo.moveItems(listOf(hash), "DCIM/Camera/")
+
+        assertEquals(0, outcome.moved)
+        assertEquals(1, outcome.alreadyThere)
+        assertTrue(source.moves.isEmpty())
+    }
+
+    @Test
+    fun `an invalid folder name moves nothing`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+
+        val outcome = repo.moveItems(listOf(hash), "Pictures/../x")
+
+        assertEquals(0, outcome.moved)
+        assertEquals(1, outcome.failed.size)
+        assertTrue(source.moves.isEmpty())
+    }
+
+    @Test
+    fun `a move Android refuses is reported and the row stays where it was`() = runTest {
+        val repo = repo()
+        val (hash) = repo.scanned(FakeFile(1, "a.jpg", "DCIM/Camera/", bytes(3)))
+        source.failMoves = true
+
+        val outcome = repo.moveItems(listOf(hash), "Pictures/")
+
+        assertEquals(0, outcome.moved)
+        assertEquals(1, outcome.failed.size)
+        assertEquals("DCIM/Camera/", rows().single().relativePath)
     }
 }

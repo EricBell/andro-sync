@@ -16,6 +16,13 @@ class SyncScope private constructor(private val prefixes: Set<String>?) {
         return prefixes.any { path.startsWith(it) }
     }
 
+    /**
+     * How many of [relativePaths] (one per item) sit outside the chosen folders. 0 when nothing is chosen at all,
+     * because then sync is not set up and there is nothing to warn about.
+     */
+    fun countOutside(relativePaths: Collection<String>): Int =
+        if (isEmpty) 0 else relativePaths.count { !contains(it) }
+
     /** The folders to look in on the NAS: each selected folder, or the whole share (`""`) when everything is in scope. */
     fun roots(): List<String> = prefixes?.sorted() ?: listOf("")
 

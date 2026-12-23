@@ -45,4 +45,17 @@ class SyncScopeTest {
         assertEquals(listOf(""), SyncScope.all().roots())
         assertEquals(emptyList<String>(), SyncScope.of(emptyList()).roots())
     }
+
+    @Test
+    fun `countOutside counts items in folders that are not chosen`() {
+        val scope = SyncScope.of(listOf("DCIM/Camera/"))
+        assertEquals(2, scope.countOutside(listOf("DCIM/Camera/", "Pictures/Screenshots/", "DCIM/Other/", "DCIM/Camera/2024/")))
+        assertEquals(0, scope.countOutside(listOf("DCIM/Camera/")))
+        assertEquals(0, scope.countOutside(emptyList()))
+    }
+
+    @Test
+    fun `countOutside says nothing when no folder is chosen at all`() {
+        assertEquals(0, SyncScope.of(emptyList()).countOutside(listOf("DCIM/Camera/")))
+    }
 }

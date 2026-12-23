@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -33,6 +34,10 @@ class FolderSelectionViewModel(
             "$items photos and videos in the chosen folders"
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
+    /** The folders chosen for sync, so other screens can tell which photos sync touches. */
+    val syncScope: StateFlow<SyncScope> = nas.syncedFolders.map { SyncScope.of(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SyncScope.of(emptyList()))
 
     fun toggle(path: String) {
         viewModelScope.launch { nas.setSyncedFolders(FolderOptions.toggle(nas.syncedFolders.first(), path)) }

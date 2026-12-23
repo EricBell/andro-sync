@@ -2,10 +2,13 @@ package com.localgallery.data
 
 import com.localgallery.data.local.MediaDao
 import com.localgallery.data.local.MediaEntity
+import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.data.local.MediaSyncState
 import com.localgallery.data.local.ScannedMedia
+import android.content.IntentSender
 import com.localgallery.sync.Hasher
+import com.localgallery.sync.SystemDeleteItem
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +57,26 @@ data class ScanResult(
     val deletionsSkipped: Boolean = false,
     /** True when the scan ran with limited (selected-photos-only) access, so nothing was tombstoned. */
     val partialAccess: Boolean = false,
+)
+
+/** What happened when the user deleted items in the app. */
+data class DeleteOutcome(
+    /** Items removed from the phone and queued for the NAS. */
+    val deleted: Int = 0,
+    /** Items Android wants the user to approve first (no All Files Access); nothing was changed for them yet. */
+    val needsApproval: List<SystemDeleteItem> = emptyList(),
+    /** One readable line per item that could not be deleted. */
+    val failed: List<String> = emptyList(),
+)
+
+/** What happened when the user moved items to another folder. */
+data class MoveOutcome(
+    val moved: Int = 0,
+    /** Items that got a different file name because the folder already had one with that name. */
+    val renamed: Int = 0,
+    /** Items already in the target folder; nothing to do. */
+    val alreadyThere: Int = 0,
+    val failed: List<String> = emptyList(),
 )
 
 fun folderNameOf(relativePath: String): String =
@@ -183,6 +206,99 @@ class GalleryRepository(
         return ScanResult(added, updated, tombstoned, duplicates, errors, deletionsSkipped, partialAccess = !fullAccess)
     }
 
+    /**
+     * Deletes items the user chose in the app. The file is removed from the phone and the row becomes a tombstone
+     * (`PENDING_DELETE`, never hard-deleted) flagged as the user's own choice; the next sync moves the NAS copy to
+     * `.trash/` and tells the other device. Items Android needs the user to approve are returned in
+     * [DeleteOutcome.needsApproval] and left untouched until [confirmDeleted].
+     */
+    suspend fun deleteItems(hashes: Collection<String>): DeleteOutcome = scanMutex.withLock {
+        val now = clock()
+        val changed = ArrayList<MediaEntity>()
+        val needsApproval = ArrayList<SystemDeleteItem>()
+        val failed = ArrayList<String>()
+        for (hash in hashes.distinct()) {
+            val row = dao.get(hash) ?: continue
+            val id = row.mediaStoreId
+            if (id == null || row.syncState.isDeleted) continue
+            when (val result = mediaStore.delete(id, row.isVideo)) {
+                DeleteResult.Deleted, DeleteResult.AlreadyGone -> changed += row.asUserDeleted(now)
+                DeleteResult.NeedsUserConfirmation -> needsApproval += SystemDeleteItem(hash, id, row.isVideo, row.displayName)
+                is DeleteResult.Failed -> failed += "${row.displayName}: ${result.message}"
+            }
+        }
+        if (changed.isNotEmpty()) dao.upsertAll(changed)
+        DeleteOutcome(deleted = changed.size, needsApproval = needsApproval, failed = failed)
+    }
+
+    /** Android's own "allow this app to delete these files" prompt for [DeleteOutcome.needsApproval], or null. */
+    fun deleteRequest(items: List<SystemDeleteItem>): IntentSender? =
+        mediaStore.deleteRequest(items.map { it.mediaStoreId to it.isVideo })
+
+    /** The user approved Android's prompt for [hashes]: Android has now deleted the files, so record it. */
+    suspend fun confirmDeleted(hashes: Collection<String>): Int = scanMutex.withLock {
+        val now = clock()
+        // The system may already have told the scan the file is gone (PENDING_DELETE); the user's choice still counts.
+        val rows = hashes.distinct().mapNotNull { dao.get(it) }
+            .filter { it.syncState != MediaSyncState.DELETED_TOMBSTONE }
+            .map { it.asUserDeleted(it.deletedAtMillis ?: now) }
+        if (rows.isNotEmpty()) dao.upsertAll(rows)
+        rows.size
+    }
+
+    /**
+     * Moves items into [targetPath] (such as `Pictures/Trips/`) by changing their `MediaStore` location. The bytes
+     * are never touched, so sync only tells the NAS to `MOVE` the file. A name already used in the target folder
+     * gets a numeric suffix instead of overwriting anything.
+     */
+    suspend fun moveItems(hashes: Collection<String>, targetPath: String): MoveOutcome = scanMutex.withLock {
+        val target = MoveTargets.normalize(targetPath)
+            ?: return@withLock MoveOutcome(failed = listOf("That is not a valid folder name."))
+        val now = clock()
+        val taken = dao.getAllLinked()
+            .filter { !it.syncState.isDeleted && it.relativePath == target }
+            .mapTo(HashSet()) { it.displayName }
+        val changed = ArrayList<MediaEntity>()
+        val failed = ArrayList<String>()
+        var renamed = 0
+        var alreadyThere = 0
+        for (hash in hashes.distinct()) {
+            val row = dao.get(hash) ?: continue
+            val id = row.mediaStoreId
+            if (id == null || row.syncState.isDeleted) continue
+            if (row.relativePath == target) {
+                alreadyThere++
+                continue
+            }
+            val name = MoveTargets.uniqueName(row.displayName, taken)
+            try {
+                mediaStore.move(id, row.isVideo, target, name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed += "${row.displayName}: ${e.message ?: e.javaClass.simpleName}"
+                continue
+            }
+            taken += name
+            if (name != row.displayName) renamed++
+            changed += row.copy(
+                relativePath = target,
+                displayName = name,
+                syncState = if (row.syncState == MediaSyncState.SYNCED) MediaSyncState.PENDING_MOVE else row.syncState,
+                updatedAtMillis = now,
+            )
+        }
+        if (changed.isNotEmpty()) dao.upsertAll(changed)
+        MoveOutcome(moved = changed.size, renamed = renamed, alreadyThere = alreadyThere, failed = failed)
+    }
+
+    private fun MediaEntity.asUserDeleted(now: Long) = copy(
+        syncState = MediaSyncState.PENDING_DELETE,
+        deletedAtMillis = now,
+        updatedAtMillis = now,
+        userDeleted = true,
+    )
+
     private suspend fun hashOf(s: ScannedMedia): String = withContext(ioDispatcher) {
         mediaStore.openForHashing(s.mediaStoreId, s.isVideo).use { hasher.fastHash(it) }
     }
@@ -220,6 +336,7 @@ class GalleryRepository(
             durationMs = s.durationMs,
             syncState = state,
             deletedAtMillis = if (syncState.isDeleted) null else deletedAtMillis,
+            userDeleted = if (syncState.isDeleted) false else userDeleted,
         )
         return if (merged == this) this else merged.copy(updatedAtMillis = now)
     }

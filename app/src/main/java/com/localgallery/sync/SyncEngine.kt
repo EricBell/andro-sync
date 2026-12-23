@@ -113,7 +113,9 @@ class SyncEngine(
             rows.count { it.mediaStoreId != null && !it.syncState.isDeleted && options.scope.contains(it.relativePath) },
             manifest.items.values.count { !it.isDeleted && options.scope.contains(it.relativePath) },
         )
-        val fuse = DeleteFuse.apply(deletes, libraryCount, options.approvedDeletes)
+        // Deletes the user chose and confirmed inside the app are already approved; the fuse guards everything else.
+        val userChosen = deletes.filter { it is SyncAction.TrashRemote && it.row.userDeleted }.map { it.contentHash }
+        val fuse = DeleteFuse.apply(deletes, libraryCount, options.approvedDeletes + userChosen)
         if (fuse.held.isNotEmpty()) {
             log.warn(
                 "Safety fuse: ${fuse.held.size} deletes held back (limit: ${DeleteFuse.MAX_FILES} files or " +

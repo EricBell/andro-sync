@@ -82,6 +82,8 @@ fun GalleryScreen(
     onExitSelection: () -> Unit,
     onSelectAll: () -> Unit,
     onShareSelection: () -> Unit,
+    onMoveSelection: () -> Unit,
+    onDeleteSelection: () -> Unit,
     onDismissMessage: () -> Unit,
     onAllowAll: () -> Unit,
     modifier: Modifier = Modifier,
@@ -135,6 +137,8 @@ fun GalleryScreen(
             SelectionBar(
                 enabled = state.selection.isNotEmpty(),
                 onShare = onShareSelection,
+                onMove = onMoveSelection,
+                onDelete = onDeleteSelection,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
             )
         }
@@ -329,14 +333,27 @@ private fun MessageBanner(message: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SelectionBar(enabled: Boolean, onShare: () -> Unit, modifier: Modifier = Modifier) {
+private fun SelectionBar(
+    enabled: Boolean,
+    onShare: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
-        Row(Modifier.padding(horizontal = 28.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            TextButton(onClick = onShare, enabled = enabled) {
-                Icon(GalleryIcons.Share, contentDescription = null, modifier = Modifier.size(22.dp))
-                Text("  Share", color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.4f))
-            }
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)
+            SelectionAction(GalleryIcons.Folder, "Move", enabled, onMove)
+            SelectionAction(GalleryIcons.Delete, "Delete", enabled, onDelete)
         }
+    }
+}
+
+@Composable
+private fun SelectionAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+        Text("  $label", color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.4f))
     }
 }
 

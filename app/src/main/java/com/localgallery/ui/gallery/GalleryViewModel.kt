@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.localgallery.data.Album
 import com.localgallery.data.GalleryRepository
+import com.localgallery.data.DeleteOutcome
 import com.localgallery.data.MediaItem
+import com.localgallery.data.MoveOutcome
 import com.localgallery.data.ScanResult
 import com.localgallery.sync.SyncController
 import com.localgallery.sync.SyncState
@@ -222,6 +224,104 @@ class GalleryViewModel(
     fun dismissHeldDeletes() = sync.dismissDeleteConfirmation()
 
     fun onSystemDeleteResult(approved: Boolean) = sync.onSystemDeleteResult(approved)
+
+    /** Android's own approval prompt for files the user chose to delete here (no All Files Access). */
+    private val userDeleteApprovalFlow = MutableStateFlow<SystemDeleteRequest?>(null)
+    val userDeleteApproval: StateFlow<SystemDeleteRequest?> = userDeleteApprovalFlow
+
+    /**
+     * Deletes photos the user picked: gone from the phone now, tombstoned in the database, and moved to the NAS
+     * trash by the next sync (which starts straight away; offline it waits).
+     */
+    fun deleteItems(hashes: Set<String>) {
+        if (hashes.isEmpty()) return
+        exitSelection()
+        viewModelScope.launch {
+            try {
+                val outcome = repository.deleteItems(hashes)
+                if (outcome.needsApproval.isNotEmpty()) requestUserDeleteApproval(outcome)
+                reportEdit(deleteSummary(outcome), changed = outcome.deleted > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = "Couldn't delete: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun requestUserDeleteApproval(outcome: DeleteOutcome) {
+        val sender = repository.deleteRequest(outcome.needsApproval)
+        if (sender == null) {
+            message.value = "Android needs your approval to delete these photos but cannot ask for it. " +
+                "Allow All files access in Menu to delete them here."
+        } else {
+            userDeleteApprovalFlow.value = SystemDeleteRequest(outcome.needsApproval, sender)
+        }
+    }
+
+    /** The user answered Android's delete prompt for photos they chose to delete. */
+    fun onUserDeleteResult(approved: Boolean) {
+        val request = userDeleteApprovalFlow.value ?: return
+        userDeleteApprovalFlow.value = null
+        if (!approved) {
+            message.value = "Nothing was deleted."
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val count = repository.confirmDeleted(request.items.map { it.contentHash })
+                reportEdit(if (count == 1) "Deleted 1 item." else "Deleted $count items.", changed = count > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = "Couldn't record the delete: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** Moves photos to another folder on the phone; sync then tells the NAS to move the files (no re-upload). */
+    fun moveItems(hashes: Set<String>, targetPath: String) {
+        if (hashes.isEmpty()) return
+        exitSelection()
+        viewModelScope.launch {
+            try {
+                val outcome = repository.moveItems(hashes, targetPath)
+                reportEdit(moveSummary(outcome), changed = outcome.moved > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = "Couldn't move: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** Shows [summary], then flushes the edit to the NAS now if it can be reached (otherwise it stays queued). */
+    private suspend fun reportEdit(summary: String, changed: Boolean) {
+        message.value = summary
+        if (!changed) return
+        message.value = when (val state = sync.sync(automatic = false)) {
+            SyncState.Offline -> "$summary It will sync when your NAS is reachable."
+            is SyncState.Paused -> "$summary Sync paused; it will continue on Wi-Fi."
+            is SyncState.Error -> "$summary Sync problem: ${state.message}"
+            else -> summary
+        }
+    }
+
+    private fun deleteSummary(o: DeleteOutcome): String = buildString {
+        if (o.deleted > 0) append(if (o.deleted == 1) "Deleted 1 item." else "Deleted ${o.deleted} items.")
+        if (o.needsApproval.isNotEmpty()) append(" Waiting for your approval to delete ${o.needsApproval.size}.")
+        if (o.failed.isNotEmpty()) append(" ${o.failed.size} couldn't be deleted: ${o.failed.first()}")
+    }.trim().ifEmpty { "Nothing to delete." }
+
+    private fun moveSummary(o: MoveOutcome): String = buildString {
+        if (o.moved > 0) append(if (o.moved == 1) "Moved 1 item." else "Moved ${o.moved} items.")
+        if (o.renamed > 0) append(" ${o.renamed} renamed because the folder already had that name.")
+        if (o.alreadyThere > 0 && o.moved == 0 && o.failed.isEmpty()) append("Already in that folder.")
+        if (o.failed.isNotEmpty()) {
+            append(" ${o.failed.size} couldn't be moved: ${o.failed.first()}")
+            append(" (Moving files other apps created needs All files access in Menu.)")
+        }
+    }.trim().ifEmpty { "Nothing to move." }
 
     /** Re-reads the device only (used for device-change notifications and when access changes). */
     fun refresh() {

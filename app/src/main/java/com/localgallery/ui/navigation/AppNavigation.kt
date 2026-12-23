@@ -34,6 +34,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,7 +49,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localgallery.ui.folders.AlbumsScreen
 import com.localgallery.ui.folders.CollectionsScreen
+import com.localgallery.data.MoveTargets
+import com.localgallery.ui.gallery.DeleteItemsDialog
 import com.localgallery.ui.gallery.GalleryScreen
+import com.localgallery.ui.gallery.MoveItemsDialog
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
@@ -60,6 +64,9 @@ import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
 import com.localgallery.ui.viewer.ViewerScreen
+
+/** A delete or move the user started and has not confirmed yet. [fromViewer] means it is for the open photo. */
+private data class PendingEdit(val move: Boolean, val hashes: Set<String>, val fromViewer: Boolean)
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Pictures("Pictures", GalleryIcons.Pictures),
@@ -89,6 +96,7 @@ fun GalleryApp(
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
     var showNasSettings by rememberSaveable { mutableStateOf(false) }
+    var pendingEdit by remember { mutableStateOf<PendingEdit?>(null) }
     var showFolders by rememberSaveable { mutableStateOf(false) }
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
     val folderSummary by folderViewModel.summary.collectAsStateWithLifecycle()
@@ -144,6 +152,15 @@ fun GalleryApp(
         systemDelete?.let { systemDeleteLauncher.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
     }
 
+    // The same prompt for photos the user chose to delete here.
+    val userDelete by viewModel.userDeleteApproval.collectAsStateWithLifecycle()
+    val userDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        viewModel.onUserDeleteResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+    LaunchedEffect(userDelete) {
+        userDelete?.let { userDeleteLauncher.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
+    }
+
     val nasSummary by settingsViewModel.summary.collectAsStateWithLifecycle()
 
     val wide = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
@@ -193,6 +210,8 @@ fun GalleryApp(
                         onShareSelection = {
                             context.shareMedia(visible.filter { it.contentHash in state.selection })
                         },
+                        onMoveSelection = { pendingEdit = PendingEdit(move = true, hashes = state.selection, fromViewer = false) },
+                        onDeleteSelection = { pendingEdit = PendingEdit(move = false, hashes = state.selection, fromViewer = false) },
                         onDismissMessage = viewModel::dismissMessage,
                         onAllowAll = onOpenAppSettings,
                     )
@@ -263,6 +282,40 @@ fun GalleryApp(
                 items = visible,
                 startIndex = viewerIndex,
                 onClose = { viewerHash = null },
+                onDelete = { pendingEdit = PendingEdit(move = false, hashes = setOf(it.contentHash), fromViewer = true) },
+                onMove = { pendingEdit = PendingEdit(move = true, hashes = setOf(it.contentHash), fromViewer = true) },
+            )
+        }
+    }
+
+    pendingEdit?.let { edit ->
+        if (edit.move) {
+            val chosen = visible.filter { it.contentHash in edit.hashes }
+            MoveItemsDialog(
+                count = edit.hashes.size,
+                albums = albums,
+                roots = MoveTargets.allowedRoots(chosen),
+                onMove = { path ->
+                    pendingEdit = null
+                    viewModel.moveItems(edit.hashes, path)
+                },
+                onCancel = { pendingEdit = null },
+            )
+        } else {
+            val syncScope by folderViewModel.syncScope.collectAsStateWithLifecycle()
+            DeleteItemsDialog(
+                count = edit.hashes.size,
+                notSynced = syncScope.countOutside(visible.filter { it.contentHash in edit.hashes }.map { it.relativePath }),
+                onConfirm = {
+                    pendingEdit = null
+                    if (edit.fromViewer) {
+                        // Stay in the viewer: step to the neighbouring photo before this one disappears.
+                        val index = visible.indexOfFirst { it.contentHash in edit.hashes }
+                        viewerHash = (visible.getOrNull(index + 1) ?: visible.getOrNull(index - 1))?.contentHash
+                    }
+                    viewModel.deleteItems(edit.hashes)
+                },
+                onCancel = { pendingEdit = null },
             )
         }
     }

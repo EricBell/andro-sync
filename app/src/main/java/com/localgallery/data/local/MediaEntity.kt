@@ -55,6 +55,12 @@ data class MediaEntity(
     val updatedAtMillis: Long,
     val durationMs: Long = 0,
     val deletedAtMillis: Long? = null,
+    /**
+     * True when the user deleted this item inside the app and confirmed it there. Such a delete is deliberate, so the
+     * sync safety fuse does not hold it back a second time. Deletes from the other device, or files that vanished
+     * outside the app, are never flagged and still go through the fuse.
+     */
+    val userDeleted: Boolean = false,
 ) {
     val isVideo: Boolean get() = mimeType.startsWith("video/")
 }
