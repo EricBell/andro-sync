@@ -50,6 +50,22 @@ class WebDavNasClient internal constructor(
         execute(client, request) { r -> if (r.code == 207 || r.code == 200) NasResult.Success(Unit) else failure(statusError(r.code)) }
     }
 
+    override suspend fun listFiles(relativeDir: String): NasResult<List<NasEntry>> = withContext(io) {
+        val dirSegments = if (relativeDir.isEmpty()) emptyList() else NasPaths.segments(relativeDir) ?: return@withContext invalidPath(relativeDir)
+        val url = urlOf(dirSegments, directory = true) ?: return@withContext failure(guardError())
+        val body = LIST_BODY.toRequestBody(XML)
+        val request = Request.Builder().url(url).method("PROPFIND", body).header("Depth", "1").build()
+        execute(http, request) { r ->
+            if (r.code != 207 && r.code != 200) return@execute failure(statusError(r.code))
+            val text = r.body.string()
+            try {
+                NasResult.Success(NasListing.parse(text, url, base!!, dirSegments))
+            } catch (e: Exception) {
+                failure(NasError.Other("The NAS sent a folder listing this app could not read."))
+            }
+        }
+    }
+
     override suspend fun ensureDirectory(relativeDir: String): NasResult<Unit> = withContext(io) {
         val segments = NasPaths.segments(relativeDir) ?: return@withContext invalidPath(relativeDir)
         ensureDirs(segments)
@@ -204,6 +220,8 @@ class WebDavNasClient internal constructor(
         const val CHECK_TIMEOUT_MS = 3_000L
         const val TRASH_DIR = ".trash"
         val XML = "application/xml; charset=utf-8".toMediaType()
+        const val LIST_BODY =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><propfind xmlns=\"DAV:\"><prop><resourcetype/><getcontentlength/></prop></propfind>"
         const val PROPFIND_BODY =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><propfind xmlns=\"DAV:\"><prop><resourcetype/></prop></propfind>"
     }

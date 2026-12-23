@@ -85,7 +85,28 @@ class SyncEngine(
         }
 
         val rows = dao.getAll()
-        val plan = Reconciler.plan(rows, manifest.items, options.allowDeletes, options.scope)
+        var planItems = manifest.items
+        var check = CheckInfo()
+        if (options.verifyNas) {
+            when (val listed = listNas(nas, options.scope)) {
+                is Listed.Fail -> return listed.outcome
+                is Listed.Ok -> {
+                    val verdict = compareWithNas(rows, manifest.items, listed.paths, options.scope)
+                    // Forget index entries for files that are gone from the NAS but still on this phone: the plan then
+                    // sees them as new and uploads them again, through the normal verified upload path.
+                    // Items missing everywhere are left out too: there is nothing here to upload and nothing to download.
+                    planItems = manifest.items - verdict.reupload - verdict.missingHashes
+                    check = CheckInfo(verdict.missingEverywhere, verdict.unknown)
+                    log.info(
+                        "Check NAS: ${verdict.reupload.size} to re-upload, ${verdict.missingEverywhere.size} missing everywhere, " +
+                            "${verdict.unknown} unknown files left alone.",
+                    )
+                }
+            }
+        }
+        // Check NAS only ever adds files to the NAS: it never deletes or trashes anything, whatever else is pending.
+        val allowDeletes = options.allowDeletes && !options.verifyNas
+        val plan = Reconciler.plan(rows, planItems, allowDeletes, options.scope)
         val deletes = plan.filter { it.isDelete }
         // "10 % of the library" means the part being synced, not photos in folders the user left out.
         val libraryCount = maxOf(
@@ -102,7 +123,7 @@ class SyncEngine(
         val actions = plan.filter { !it.isDelete } + fuse.allowed
         log.info("Sync plan: ${actions.size} actions, ${fuse.held.size} deletes held, library $libraryCount.")
 
-        val run = Run(nas, manifest)
+        val run = Run(nas, manifest, check)
         var done = 0
         for (action in actions) {
             onProgress(SyncState.Syncing(done, actions.size, describe(action)))
@@ -153,6 +174,65 @@ class SyncEngine(
         if (rows.isNotEmpty()) dao.upsertAll(rows)
     }
 
+    private data class CheckInfo(val missingEverywhere: List<String> = emptyList(), val unknownOnNas: Int = 0)
+
+    private data class Verdict(
+        val reupload: Set<String>,
+        val missingHashes: Set<String>,
+        val missingEverywhere: List<String>,
+        val unknown: Int,
+    )
+
+    private sealed interface Listed {
+        data class Ok(val paths: Set<String>) : Listed
+        data class Fail(val outcome: SyncOutcome) : Listed
+    }
+
+    /** Every file really on the NAS inside the synced folders. A folder that no longer exists is simply empty. */
+    private suspend fun listNas(nas: NasClient, scope: SyncScope): Listed {
+        val found = HashSet<String>()
+        val seen = HashSet<String>()
+        val queue = ArrayDeque(scope.roots())
+        while (queue.isNotEmpty()) {
+            val dir = queue.removeFirst()
+            if (!seen.add(dir)) continue
+            when (val result = nas.listFiles(dir)) {
+                is NasResult.Success -> for (entry in result.value) {
+                    when {
+                        !entry.isDirectory -> found += entry.path
+                        !entry.name.startsWith(".") -> queue += entry.path // never walk .trash or .gallery_index
+                    }
+                }
+                is NasResult.Failure -> when {
+                    result.error is NasError.NotFound -> Unit
+                    result.error.isConnectivity() -> return Listed.Fail(SyncOutcome.Offline)
+                    else -> {
+                        val message = "Could not list the NAS folder ${dir.ifEmpty { "(root)" }}: ${result.error.userMessage()}"
+                        log.error(message)
+                        return Listed.Fail(SyncOutcome.Failed(message))
+                    }
+                }
+            }
+        }
+        return Listed.Ok(found)
+    }
+
+    private fun compareWithNas(
+        rows: List<MediaEntity>,
+        manifest: Map<String, ManifestItem>,
+        onNas: Set<String>,
+        scope: SyncScope,
+    ): Verdict {
+        val liveRows = rows.filter { it.mediaStoreId != null && !it.syncState.isDeleted }.associateBy { it.contentHash }
+        val ghosts = manifest.filter { (_, item) -> !item.isDeleted && scope.contains(item.relativePath) && item.remotePath !in onNas }
+        val reupload = ghosts.keys.filter { hash -> liveRows[hash]?.let { scope.contains(it.relativePath) } == true }.toSet()
+        val missing = ghosts.filterKeys { it !in liveRows }
+        val missingEverywhere = missing.values.map { it.remotePath }.sorted()
+        val knownPaths = manifest.values.filter { !it.isDeleted }.map { it.remotePath }.toSet() +
+            liveRows.values.map { it.relativePath + it.displayName }
+        return Verdict(reupload, missing.keys, missingEverywhere, onNas.count { it !in knownPaths })
+    }
+
     private sealed interface Fetched {
         data class Ok(val manifest: ManifestDto) : Fetched
         data class Fail(val outcome: SyncOutcome) : Fetched
@@ -185,7 +265,7 @@ class SyncEngine(
     }
 
     /** State for one execution: the manifest changes still to be written, counters and problems. */
-    private inner class Run(private val nas: NasClient, private var base: ManifestDto) {
+    private inner class Run(private val nas: NasClient, private var base: ManifestDto, private val check: CheckInfo = CheckInfo()) {
         private val changes = LinkedHashMap<String, ManifestItem>()
         val problems = ArrayList<String>()
         val needsSystemDelete = ArrayList<SystemDeleteItem>()
@@ -198,7 +278,10 @@ class SyncEngine(
 
         val pendingChanges: Int get() = changes.size
 
-        fun summary() = SyncSummary(uploaded, downloaded, movedOnNas, movedLocally, deletedLocally, trashedOnNas, problems.toList())
+        fun summary() = SyncSummary(
+            uploaded, downloaded, movedOnNas, movedLocally, deletedLocally, trashedOnNas, problems.toList(),
+            check.missingEverywhere, check.unknownOnNas,
+        )
 
         fun problem(message: String) {
             problems += message

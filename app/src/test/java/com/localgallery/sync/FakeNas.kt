@@ -3,6 +3,7 @@ package com.localgallery.sync
 import com.localgallery.data.remote.ManifestCodec
 import com.localgallery.data.remote.ManifestDto
 import com.localgallery.data.remote.NasClient
+import com.localgallery.data.remote.NasEntry
 import com.localgallery.data.remote.NasError
 import com.localgallery.data.remote.NasResult
 import com.localgallery.data.remote.NasUpload
@@ -86,6 +87,21 @@ class FakeNas : NasClient {
         files[to] = bytes
         moves += "$from -> $to"
         return NasResult.Success(Unit)
+    }
+
+    override suspend fun listFiles(relativeDir: String): NasResult<List<NasEntry>> {
+        if (!reachable) return offline()
+        val prefix = relativeDir
+        val below = files.keys.filter { it.startsWith(prefix) && it != prefix }
+        if (below.isEmpty() && prefix.isNotEmpty()) return NasResult.Failure(NasError.NotFound)
+        val entries = LinkedHashMap<String, NasEntry>()
+        for (key in below) {
+            val rest = key.removePrefix(prefix)
+            val slash = rest.indexOf('/')
+            if (slash < 0) entries[prefix + rest] = NasEntry(prefix + rest, false, files.getValue(key).size.toLong())
+            else entries[prefix + rest.substring(0, slash + 1)] = NasEntry(prefix + rest.substring(0, slash + 1), true, 0)
+        }
+        return NasResult.Success(entries.values.toList())
     }
 
     override suspend fun trashFile(relativePath: String): NasResult<Unit> {

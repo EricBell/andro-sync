@@ -5,6 +5,7 @@ import com.localgallery.data.prefs.FakeCipher
 import com.localgallery.data.prefs.NasSettingsStore
 import com.localgallery.data.remote.NasClient
 import com.localgallery.data.remote.NasConfig
+import com.localgallery.data.remote.NasEntry
 import com.localgallery.data.remote.NasError
 import com.localgallery.data.remote.NasResult
 import com.localgallery.data.remote.NasUpload
@@ -32,6 +33,7 @@ private class RecordingClient(val result: NasResult<Unit>) : NasClient {
     override suspend fun getFile(relativePath: String, sink: OutputStream): NasResult<Long> = NasResult.Success(0)
     override suspend fun moveFile(from: String, to: String) = result
     override suspend fun trashFile(relativePath: String) = result
+    override suspend fun listFiles(relativeDir: String): NasResult<List<NasEntry>> = NasResult.Success(emptyList())
 }
 
 class NasRepositoryTest {

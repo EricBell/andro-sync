@@ -57,8 +57,11 @@ class SyncController(
         scope.launch { sync(automatic, approvedDeletes) }
     }
 
+    /** "Check NAS": re-uploads files the NAS index lists but the NAS no longer has. Never deletes. */
+    suspend fun checkNas(): SyncState = sync(automatic = false, verifyNas = true)
+
     /** Runs a sync and returns where it ended up. Returns the current state if one is already running. */
-    suspend fun sync(automatic: Boolean = false, approvedDeletes: Set<String> = emptySet()): SyncState {
+    suspend fun sync(automatic: Boolean = false, approvedDeletes: Set<String> = emptySet(), verifyNas: Boolean = false): SyncState {
         if (!running.compareAndSet(false, true)) return mutableState.value
         try {
             if (automatic && clock() - lastFinishedMillis < AUTO_SYNC_MIN_GAP_MS) return mutableState.value
@@ -78,9 +81,11 @@ class SyncController(
             // Until one sync has finished against this NAS, only copy files; never delete anything.
             val options = SyncOptions(
                 fullAccess = fullAccess(),
-                allowDeletes = settings.lastSyncMillis != null,
+                // "Check NAS" only ever adds to the NAS; it never deletes anything on either side.
+                allowDeletes = settings.lastSyncMillis != null && !verifyNas,
                 approvedDeletes = approvedDeletes,
                 scope = SyncScope.of(folders),
+                verifyNas = verifyNas,
             )
             if (!options.allowDeletes) log.info("First sync with this NAS: copying only, no deletes.")
             mutableState.value = SyncState.Checking

@@ -38,4 +38,11 @@ class SyncScopeTest {
     fun `blank entries never select everything`() {
         assertFalse(SyncScope.of(listOf("", "  ", "/")).contains("DCIM/Camera/"))
     }
+
+    @Test
+    fun `roots are the selected folders, or the whole share when everything is in scope`() {
+        assertEquals(listOf("DCIM/Camera/", "Pictures/"), SyncScope.of(listOf("Pictures", "DCIM/Camera")).roots())
+        assertEquals(listOf(""), SyncScope.all().roots())
+        assertEquals(emptyList<String>(), SyncScope.of(emptyList()).roots())
+    }
 }

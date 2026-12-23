@@ -37,7 +37,11 @@ class FakeWebDav(private val user: String = "eric", private val password: String
             return respond(401, headers = mapOf("WWW-Authenticate" to "Basic realm=\"DAV-root\""))
         }
         return when (method) {
-            "PROPFIND" -> if (path in dirs || path in files) respond(207) else respond(404)
+            "PROPFIND" -> when {
+                path in dirs && request.headers["Depth"] == "1" -> respond(207, multistatus(path).toByteArray(), mapOf("Content-Type" to "application/xml"))
+                path in dirs || path in files -> respond(207)
+                else -> respond(404)
+            }
             "MKCOL" -> when {
                 path in dirs || path in files -> respond(405)
                 parentOf(path) !in dirs -> respond(409)
@@ -60,6 +64,20 @@ class FakeWebDav(private val user: String = "eric", private val password: String
             }
             else -> respond(405)
         }
+    }
+
+    /** A WebDAV answer for Depth 1: the folder itself plus everything directly inside it. */
+    private fun multistatus(dir: String): String {
+        fun enc(p: String) = p.replace(" ", "%20")
+        val sb = StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">")
+        sb.append("<D:response><D:href>${enc(dir)}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>")
+        dirs.filter { it != dir && parentOf(it) == dir }.sorted().forEach {
+            sb.append("<D:response><D:href>${enc(it)}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>")
+        }
+        files.filter { parentOf(it.key) == dir }.toSortedMap().forEach { (p, bytes) ->
+            sb.append("<D:response><D:href>${enc(p)}</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>${bytes.size}</D:getcontentlength></D:prop></D:propstat></D:response>")
+        }
+        return sb.append("</D:multistatus>").toString()
     }
 
     private fun parentOf(path: String): String {

@@ -16,6 +16,9 @@ class SyncScope private constructor(private val prefixes: Set<String>?) {
         return prefixes.any { path.startsWith(it) }
     }
 
+    /** The folders to look in on the NAS: each selected folder, or the whole share (`""`) when everything is in scope. */
+    fun roots(): List<String> = prefixes?.sorted() ?: listOf("")
+
     /** True when nothing is selected, so there is nothing to sync. */
     val isEmpty: Boolean get() = prefixes != null && prefixes.isEmpty()
 
