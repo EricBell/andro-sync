@@ -302,8 +302,10 @@ fun GalleryApp(
                 onCancel = { pendingEdit = null },
             )
         } else {
+            val syncScope by folderViewModel.syncScope.collectAsStateWithLifecycle()
             DeleteItemsDialog(
                 count = edit.hashes.size,
+                notSynced = syncScope.countOutside(visible.filter { it.contentHash in edit.hashes }.map { it.relativePath }),
                 onConfirm = {
                     pendingEdit = null
                     if (edit.fromViewer) {

@@ -32,17 +32,32 @@ import com.localgallery.ui.theme.GalleryColors
 
 /** One confirmation for the whole selection, always (a single photo or many). */
 @Composable
-fun DeleteItemsDialog(count: Int, onConfirm: () -> Unit, onCancel: () -> Unit) {
+fun DeleteItemsDialog(count: Int, notSynced: Int, onConfirm: () -> Unit, onCancel: () -> Unit) {
     val noun = if (count == 1) "photo or video" else "photos and videos"
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text(if (count == 1) "Delete 1 item?" else "Delete $count items?") },
         text = {
-            Text(
-                "The $noun will be removed from this phone. On the next sync the NAS copy is moved to its trash " +
-                    "folder, and the other device removes it too. If the NAS is not reachable now, this waits until it is.",
-                fontSize = 14.sp,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "The $noun will be removed from this phone. On the next sync the NAS copy is moved to its trash " +
+                        "folder, and the other device removes it too. If the NAS is not reachable now, this waits until it is.",
+                    fontSize = 14.sp,
+                )
+                if (notSynced > 0) {
+                    val which = if (notSynced == count) {
+                        if (count == 1) "This one is" else "These are"
+                    } else {
+                        "$notSynced of these are"
+                    }
+                    Text(
+                        "$which not in a folder chosen for sync, so any copy on the NAS stays there and nothing " +
+                            "goes to the NAS trash. Only this phone loses it.",
+                        color = GalleryColors.Warn,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
         },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Delete") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
