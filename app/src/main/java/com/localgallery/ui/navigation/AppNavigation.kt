@@ -1,7 +1,11 @@
 package com.localgallery.ui.navigation
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.compose.LifecycleStartEffect
+import com.localgallery.sync.SyncState
+import com.localgallery.ui.sync.DeleteConfirmationDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -95,6 +99,31 @@ fun GalleryApp(
         }
     }
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+
+    // Sync when the app comes to the foreground; if one is still running when we leave, WorkManager finishes it.
+    LifecycleStartEffect(Unit) {
+        viewModel.onAppStart()
+        onStopOrDispose { viewModel.onAppStop() }
+    }
+
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    (syncState as? SyncState.AwaitingDeleteConfirmation)?.let { awaiting ->
+        DeleteConfirmationDialog(
+            items = awaiting.items,
+            onConfirm = viewModel::confirmHeldDeletes,
+            onCancel = viewModel::dismissHeldDeletes,
+        )
+    }
+
+    // Without All Files Access, Android itself asks before deleting files this app did not create.
+    val systemDelete by viewModel.systemDelete.collectAsStateWithLifecycle()
+    val systemDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        viewModel.onSystemDeleteResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+    LaunchedEffect(systemDelete) {
+        systemDelete?.let { systemDeleteLauncher.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
+    }
+
     val nasSummary by settingsViewModel.summary.collectAsStateWithLifecycle()
 
     val wide = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
@@ -129,7 +158,7 @@ fun GalleryApp(
                         state = state,
                         columns = columns,
                         bottomInset = bottomInset,
-                        onRefresh = viewModel::refresh,
+                        onRefresh = viewModel::pullToRefresh,
                         onOpen = { viewerHash = it.contentHash },
                         onStartSelecting = viewModel::startSelecting,
                         onLongPress = { viewModel.enterSelection(it.contentHash) },

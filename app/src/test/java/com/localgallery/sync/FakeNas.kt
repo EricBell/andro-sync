@@ -1,0 +1,96 @@
+package com.localgallery.sync
+
+import com.localgallery.data.remote.ManifestCodec
+import com.localgallery.data.remote.ManifestDto
+import com.localgallery.data.remote.NasClient
+import com.localgallery.data.remote.NasError
+import com.localgallery.data.remote.NasResult
+import com.localgallery.data.remote.NasUpload
+import java.io.OutputStream
+
+/** In-memory NAS that records every call, so tests can assert what sync did (and did not) do. */
+class FakeNas : NasClient {
+    val files = LinkedHashMap<String, ByteArray>()
+    var reachable = true
+
+    val puts = mutableListOf<String>()
+    val gets = mutableListOf<String>()
+    val moves = mutableListOf<String>()
+    val trashes = mutableListOf<String>()
+
+    /** Runs just before every manifest write, to simulate another device writing at the same moment. */
+    var beforeManifestPut: (() -> Unit)? = null
+
+    /** Runs on every media upload, to simulate another device changing the manifest mid-sync. */
+    var onMediaPut: (() -> Unit)? = null
+
+    /** Fail uploads of media (not the manifest) with this error. */
+    var failMediaPutWith: NasError? = null
+
+    /** Go offline after this many successful media transfers. */
+    var dropAfterTransfers: Int? = null
+    private var transfers = 0
+
+    val mediaPuts: List<String> get() = puts.filter { it != ManifestCodec.PATH }
+    val mediaGets: List<String> get() = gets.filter { it != ManifestCodec.PATH }
+
+    var manifest: ManifestDto
+        get() = files[ManifestCodec.PATH]?.let(ManifestCodec::decode) ?: ManifestDto()
+        set(value) {
+            files[ManifestCodec.PATH] = ManifestCodec.encode(value)
+        }
+
+    private fun offline() = NasResult.Failure(NasError.Unreachable("offline"))
+
+    private fun countTransfer() {
+        transfers++
+        if (dropAfterTransfers != null && transfers >= dropAfterTransfers!!) reachable = false
+    }
+
+    override suspend fun checkConnection(): NasResult<Unit> =
+        if (reachable) NasResult.Success(Unit) else offline()
+
+    override suspend fun ensureDirectory(relativeDir: String): NasResult<Unit> =
+        if (reachable) NasResult.Success(Unit) else offline()
+
+    override suspend fun putFile(relativePath: String, upload: NasUpload, overwrite: Boolean): NasResult<Unit> {
+        if (!reachable) return offline()
+        val isManifest = relativePath == ManifestCodec.PATH
+        if (!isManifest) failMediaPutWith?.let { return NasResult.Failure(it) }
+        if (isManifest) beforeManifestPut?.invoke()
+        if (!isManifest) onMediaPut?.invoke()
+        if (!overwrite && relativePath in files) return NasResult.Failure(NasError.Other("exists", 412))
+        files[relativePath] = upload.open().use { it.readBytes() }
+        puts += relativePath
+        if (!isManifest) countTransfer()
+        return NasResult.Success(Unit)
+    }
+
+    override suspend fun getFile(relativePath: String, sink: OutputStream): NasResult<Long> {
+        if (!reachable) return offline()
+        val bytes = files[relativePath] ?: return NasResult.Failure(NasError.NotFound)
+        gets += relativePath
+        sink.write(bytes)
+        if (relativePath != ManifestCodec.PATH) countTransfer()
+        return NasResult.Success(bytes.size.toLong())
+    }
+
+    override suspend fun moveFile(from: String, to: String): NasResult<Unit> {
+        if (!reachable) return offline()
+        val bytes = files[from] ?: return NasResult.Failure(NasError.NotFound)
+        if (to in files) return NasResult.Failure(NasError.Other("exists", 412))
+        files.remove(from)
+        files[to] = bytes
+        moves += "$from -> $to"
+        return NasResult.Success(Unit)
+    }
+
+    override suspend fun trashFile(relativePath: String): NasResult<Unit> {
+        if (!reachable) return offline()
+        val bytes = files.remove(relativePath) ?: return NasResult.Failure(NasError.NotFound)
+        files[".trash/$relativePath"] = bytes
+        trashes += relativePath
+        return NasResult.Success(Unit)
+    }
+
+}

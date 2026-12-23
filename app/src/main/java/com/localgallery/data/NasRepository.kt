@@ -62,6 +62,9 @@ class NasRepository(
             .checkConnection()
     }
 
+    /** Remembers that a sync finished; until then every sync against this NAS is copy-only (never deletes). */
+    suspend fun recordSync(millis: Long) = store.setLastSync(millis)
+
     /** A client for the saved settings, or null if the NAS has not been set up. */
     fun client(settings: NasSettings): NasClient? = settings.toConfig()?.let(clientFactory)
 }

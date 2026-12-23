@@ -1,0 +1,565 @@
+package com.localgallery.sync
+
+import com.localgallery.data.FakeFile
+import com.localgallery.data.FakeMediaDao
+import com.localgallery.data.FakeMediaStoreSource
+import com.localgallery.data.GalleryRepository
+import com.localgallery.data.local.DeleteResult
+import com.localgallery.data.local.MediaEntity
+import com.localgallery.data.local.MediaSyncState
+import com.localgallery.data.remote.ManifestCodec
+import com.localgallery.data.remote.ManifestDto
+import com.localgallery.data.remote.ManifestItem
+import java.io.ByteArrayInputStream
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** A phone: fake MediaStore + fake Room, wired to the real repository and engine. */
+@OptIn(ExperimentalCoroutinesApi::class)
+private class Phone(scope: TestScope, val clock: () -> Long) {
+    val dao = FakeMediaDao()
+    val source = FakeMediaStoreSource()
+    val log = SyncLog(clock = clock)
+    private val dispatcher = UnconfinedTestDispatcher(scope.testScheduler)
+    private val repository = GalleryRepository(dao, source, Hasher(), clock, dispatcher, dispatcher)
+    val engine = SyncEngine(dao, repository, source, Hasher(), log, clock, dispatcher)
+
+    suspend fun sync(nas: FakeNas, options: SyncOptions = SyncOptions()): SyncOutcome = engine.run(nas, options)
+
+    fun rows(): List<MediaEntity> = dao.table.value.values.toList()
+    fun row(name: String): MediaEntity = rows().single { it.displayName == name }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SyncEngineTest {
+    private var now = 10_000L
+    private val nas = FakeNas()
+
+    private fun TestScope.phone() = Phone(this) { now }
+
+    private fun bytes(seed: Int, size: Int = 2_000) = ByteArray(size) { i -> (i * seed + seed).toByte() }
+    private fun fastHash(b: ByteArray) = Hasher().fastHash(ByteArraySource(b))
+    private fun fullHash(b: ByteArray) = Hasher().fullHash(ByteArrayInputStream(b))
+
+    private var nextId = 1L
+
+    private fun Phone.addFile(name: String, seed: Int, path: String = "DCIM/Camera/"): FakeFile {
+        val file = FakeFile(nextId++, name, path, bytes(seed))
+        source.files += file
+        return file
+    }
+
+    /** A library of [n] photos, each with unique content. */
+    private fun Phone.library(n: Int): List<FakeFile> = (1..n).map { addFile("IMG_$it.jpg", seed = it + 1) }
+
+    private fun completed(outcome: SyncOutcome) = outcome as SyncOutcome.Completed
+
+    /** Puts a photo on the NAS as another device would have, and returns its hash. */
+    private fun remotePhoto(name: String, seed: Int, path: String = "DCIM/Camera/", updated: Long = 5_000): String {
+        val content = bytes(seed)
+        val hash = fastHash(content)
+        nas.files[path + name] = content
+        val current = nas.manifest
+        nas.manifest = ManifestDto(
+            current.revision + 1,
+            updated,
+            current.items + (hash to ManifestItem(path, name, "image/jpeg", content.size.toLong(), 5_000, updated, false, fullHash(content))),
+        )
+        return hash
+    }
+
+    // ---- the nine required behaviours (CLAUDE.md "Testing Rules") ----
+
+    @Test
+    fun `1 new local photo is uploaded, listed in the manifest and marked synced`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.uploaded)
+        assertEquals(listOf("DCIM/Camera/a.jpg"), nas.mediaPuts)
+        assertArrayEquals(file.content, nas.files["DCIM/Camera/a.jpg"])
+        val item = nas.manifest.items.getValue(fastHash(file.content))
+        assertEquals("DCIM/Camera/", item.relativePath)
+        assertEquals(fullHash(file.content), item.sha256)
+        assertFalse(item.isDeleted)
+        assertEquals(1L, nas.manifest.revision)
+        assertEquals(MediaSyncState.SYNCED, phone.row("a.jpg").syncState)
+    }
+
+    @Test
+    fun `2 new remote photo is downloaded into MediaStore and marked synced`() = runTest {
+        val phone = phone()
+        val hash = remotePhoto("r.jpg", seed = 7)
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.downloaded)
+        assertEquals(listOf("DCIM/Camera/r.jpg"), phone.source.created)
+        assertArrayEquals(bytes(7), phone.source.files.single().content)
+        assertEquals(listOf("DCIM/Camera/r.jpg"), nas.mediaGets)
+        val row = phone.dao.table.value.getValue(hash)
+        assertEquals(MediaSyncState.SYNCED, row.syncState)
+        assertNotNull(row.mediaStoreId)
+        assertTrue(nas.mediaPuts.isEmpty())
+    }
+
+    @Test
+    fun `3 a local move reaches the NAS as a MOVE without uploading the file again`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        phone.sync(nas)
+        val putsBefore = nas.mediaPuts.size
+        now += 1_000
+        file.path = "Pictures/Trip/"
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.movedOnNas)
+        assertEquals(listOf("DCIM/Camera/a.jpg -> Pictures/Trip/a.jpg"), nas.moves)
+        assertEquals(putsBefore, nas.mediaPuts.size)
+        assertTrue(nas.mediaGets.isEmpty())
+        assertEquals("Pictures/Trip/", nas.manifest.items.values.single().relativePath)
+        assertEquals(MediaSyncState.SYNCED, phone.row("a.jpg").syncState)
+    }
+
+    @Test
+    fun `4 a remote move reaches the phone as a local move without downloading the file`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        phone.sync(nas)
+        val hash = fastHash(file.content)
+        // Another device moved it on the NAS later.
+        val item = nas.manifest.items.getValue(hash)
+        nas.files["Pictures/Trip/a.jpg"] = nas.files.remove("DCIM/Camera/a.jpg")!!
+        nas.manifest = nas.manifest.copy(
+            revision = 2,
+            items = mapOf(hash to item.copy(relativePath = "Pictures/Trip/", updatedAtMillis = item.updatedAtMillis + 5_000)),
+        )
+        now += 10_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.movedLocally)
+        assertEquals(listOf("DCIM/Camera/a.jpg -> Pictures/Trip/a.jpg"), phone.source.moves)
+        assertTrue(nas.mediaGets.isEmpty())
+        assertEquals("Pictures/Trip/", file.path)
+        assertEquals(MediaSyncState.SYNCED, phone.row("a.jpg").syncState)
+        assertTrue(phone.source.created.isEmpty())
+    }
+
+    @Test
+    fun `5 a local delete moves the NAS copy to trash and writes a tombstone`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        val victim = files.first()
+        phone.source.files.remove(victim)
+        now += 1_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.trashedOnNas)
+        assertEquals(listOf("DCIM/Camera/${victim.name}"), nas.trashes)
+        assertTrue(nas.files.containsKey(".trash/DCIM/Camera/${victim.name}"))
+        assertFalse(nas.files.containsKey("DCIM/Camera/${victim.name}"))
+        val hash = fastHash(victim.content)
+        assertTrue(nas.manifest.items.getValue(hash).isDeleted)
+        val row = phone.dao.table.value.getValue(hash)
+        assertEquals(MediaSyncState.DELETED_TOMBSTONE, row.syncState)
+        assertNotNull(row.deletedAtMillis)
+        assertTrue(result.heldDeletes.isEmpty())
+    }
+
+    @Test
+    fun `6 a remote delete removes the local copy and keeps a tombstone`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        val victim = files[3]
+        val hash = fastHash(victim.content)
+        nas.manifest = nas.manifest.copy(
+            revision = 2,
+            items = nas.manifest.items + (hash to nas.manifest.items.getValue(hash).copy(isDeleted = true, updatedAtMillis = 50_000)),
+        )
+        now += 100_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.deletedLocally)
+        assertEquals(listOf("DCIM/Camera/${victim.name}"), phone.source.deleted)
+        assertEquals(19, phone.source.files.size)
+        val row = phone.dao.table.value.getValue(hash)
+        assertEquals(MediaSyncState.DELETED_TOMBSTONE, row.syncState)
+        assertNull(row.mediaStoreId)
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `7a conflict - the newer local move wins`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        phone.sync(nas)
+        val hash = fastHash(file.content)
+        nas.files["Pictures/Remote/a.jpg"] = nas.files.remove("DCIM/Camera/a.jpg")!!
+        nas.manifest = nas.manifest.copy(
+            items = mapOf(hash to nas.manifest.items.getValue(hash).copy(relativePath = "Pictures/Remote/", updatedAtMillis = 12_000)),
+        )
+        now = 20_000 // the local move happens after the remote one
+        file.path = "Pictures/Local/"
+
+        phone.sync(nas)
+
+        assertEquals("Pictures/Local/", nas.manifest.items.getValue(hash).relativePath)
+        assertTrue(nas.files.containsKey("Pictures/Local/a.jpg"))
+        assertTrue(phone.source.moves.isEmpty())
+    }
+
+    @Test
+    fun `7b conflict - the newer remote move wins`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        phone.sync(nas)
+        val hash = fastHash(file.content)
+        now = 15_000
+        file.path = "Pictures/Local/"
+        nas.files["Pictures/Remote/a.jpg"] = nas.files.remove("DCIM/Camera/a.jpg")!!
+        nas.manifest = nas.manifest.copy(
+            items = mapOf(hash to nas.manifest.items.getValue(hash).copy(relativePath = "Pictures/Remote/", updatedAtMillis = 40_000)),
+        )
+
+        phone.sync(nas)
+
+        assertEquals("Pictures/Remote/", file.path)
+        assertEquals(listOf("Pictures/Local/a.jpg -> Pictures/Remote/a.jpg"), phone.source.moves)
+        assertTrue(nas.moves.isEmpty())
+    }
+
+    @Test
+    fun `8a safety fuse holds more than ten deletes and deletes nothing`() = runTest {
+        val phone = phone()
+        val files = phone.library(150)
+        phone.sync(nas)
+        files.take(11).forEach { phone.source.files.remove(it) }
+        now += 1_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(11, result.heldDeletes.size)
+        assertTrue(result.heldDeletes.all { it.direction == DeleteDirection.REMOTE })
+        assertTrue(nas.trashes.isEmpty())
+        assertEquals(0, result.summary.trashedOnNas)
+        assertEquals(11, phone.rows().count { it.syncState == MediaSyncState.PENDING_DELETE })
+        assertTrue(nas.manifest.items.values.none { it.isDeleted })
+        assertTrue(phone.log.entries.value.any { it.message.contains("Safety fuse") })
+    }
+
+    @Test
+    fun `8b safety fuse holds deletes above ten percent of the library`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        files.take(3).forEach { phone.source.files.remove(it) } // 15%
+        now += 1_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(3, result.heldDeletes.size)
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `8c the fuse also holds remote deletes headed for this phone`() = runTest {
+        val phone = phone()
+        val files = phone.library(40)
+        phone.sync(nas)
+        val victims = files.take(5).map { fastHash(it.content) } // 12.5%
+        nas.manifest = nas.manifest.copy(
+            revision = 2,
+            items = nas.manifest.items.mapValues { (h, it) -> if (h in victims) it.copy(isDeleted = true, updatedAtMillis = 90_000) else it },
+        )
+        now += 200_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(5, result.heldDeletes.size)
+        assertTrue(result.heldDeletes.all { it.direction == DeleteDirection.LOCAL })
+        assertEquals(40, phone.source.files.size)
+        assertTrue(phone.source.deleted.isEmpty())
+    }
+
+    @Test
+    fun `8d confirmed deletes run, and the rest of the sync was not blocked`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        files.take(3).forEach { phone.source.files.remove(it) }
+        phone.addFile("new.jpg", seed = 99) // an upload alongside the held deletes
+        now += 1_000
+
+        val held = completed(phone.sync(nas))
+        assertEquals(3, held.heldDeletes.size)
+        assertEquals(1, held.summary.uploaded) // not blocked by the fuse
+
+        val approved = held.heldDeletes.map { it.contentHash }.toSet()
+        val result = completed(phone.sync(nas, SyncOptions(approvedDeletes = approved)))
+
+        assertEquals(3, result.summary.trashedOnNas)
+        assertTrue(result.heldDeletes.isEmpty())
+        assertEquals(3, nas.trashes.size)
+    }
+
+    @Test
+    fun `9a offline keeps pending uploads and deletes untouched`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        phone.source.files.remove(files.first())
+        phone.addFile("new.jpg", seed = 99)
+        nas.reachable = false
+        now += 1_000
+
+        val outcome = phone.sync(nas)
+
+        assertEquals(SyncOutcome.Offline, outcome)
+        // Offline returns before doing anything: no errors, no NAS calls, nothing lost or half-changed.
+        assertEquals(20, phone.rows().count { it.syncState == MediaSyncState.SYNCED })
+        assertEquals(20, phone.rows().size)
+        assertEquals(20, phone.source.files.size) // 19 old photos + the new one are still on the phone
+        assertTrue(nas.trashes.isEmpty())
+        assertTrue(phone.source.deleted.isEmpty())
+
+        nas.reachable = true
+        val later = completed(phone.sync(nas))
+        assertEquals(1, later.summary.uploaded)
+        assertEquals(1, later.summary.trashedOnNas)
+    }
+
+    @Test
+    fun `9b losing the connection mid-sync keeps finished work and finishes the rest later`() = runTest {
+        val phone = phone()
+        phone.library(5)
+        nas.dropAfterTransfers = 2
+
+        assertEquals(SyncOutcome.Offline, phone.sync(nas))
+        assertEquals(2, phone.rows().count { it.syncState == MediaSyncState.SYNCED })
+        assertEquals(3, phone.rows().count { it.syncState == MediaSyncState.PENDING_UPLOAD })
+
+        nas.dropAfterTransfers = null
+        nas.reachable = true
+        val result = completed(phone.sync(nas))
+
+        assertTrue(result.summary.problems.toString(), result.summary.problems.isEmpty())
+        assertEquals(5, nas.manifest.items.size)
+        assertTrue(phone.rows().all { it.syncState == MediaSyncState.SYNCED })
+    }
+
+    // ---- safety and robustness ----
+
+    @Test
+    fun `a first sync never deletes, even when the NAS says a file was deleted`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        val hash = fastHash(file.content)
+        nas.files["DCIM/Camera/a.jpg"] = file.content
+        nas.manifest = ManifestDto(
+            4, 1,
+            mapOf(hash to ManifestItem("DCIM/Camera/", "a.jpg", "image/jpeg", 2000, 5, 90_000, isDeleted = true)),
+        )
+
+        val result = completed(phone.sync(nas, SyncOptions(allowDeletes = false)))
+
+        assertEquals(0, result.summary.deletedLocally)
+        assertEquals(1, phone.source.files.size)
+        assertTrue(phone.source.deleted.isEmpty())
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `a first sync against a NAS that already has the same photos transfers nothing`() = runTest {
+        val phone = phone()
+        phone.addFile("a.jpg", 3)
+        remotePhoto("a.jpg", 3)
+
+        val result = completed(phone.sync(nas, SyncOptions(allowDeletes = false)))
+
+        assertEquals(0, result.summary.changes)
+        assertTrue(nas.mediaPuts.isEmpty() && nas.mediaGets.isEmpty())
+        assertEquals(MediaSyncState.SYNCED, phone.row("a.jpg").syncState)
+    }
+
+    @Test
+    fun `a sync with nothing to do leaves the manifest alone`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        phone.sync(nas)
+        val before = nas.manifest.revision
+        val putsBefore = nas.puts.size
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(0, result.summary.changes)
+        assertEquals(before, nas.manifest.revision)
+        assertEquals(putsBefore, nas.puts.size)
+    }
+
+    @Test
+    fun `an unreadable manifest stops the sync without touching anything`() = runTest {
+        val phone = phone()
+        phone.library(3)
+        nas.files[ManifestCodec.PATH] = "{ not json".toByteArray()
+
+        val outcome = phone.sync(nas)
+
+        assertTrue(outcome is SyncOutcome.Failed)
+        assertTrue(nas.puts.isEmpty())
+        assertEquals(3, phone.rows().count { it.syncState == MediaSyncState.PENDING_UPLOAD })
+    }
+
+    @Test
+    fun `an upload interrupted before the manifest was saved is recognised and completed`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        nas.files["DCIM/Camera/a.jpg"] = file.content // uploaded by an earlier run that died
+
+        val result = completed(phone.sync(nas))
+
+        assertTrue(result.summary.problems.toString(), result.summary.problems.isEmpty())
+        assertEquals(1, result.summary.uploaded)
+        assertEquals(1, nas.manifest.items.size)
+    }
+
+    @Test
+    fun `a different file already at that NAS path is never overwritten`() = runTest {
+        val phone = phone()
+        phone.addFile("a.jpg", 3)
+        val other = bytes(77)
+        nas.files["DCIM/Camera/a.jpg"] = other
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.problems.size)
+        assertArrayEquals(other, nas.files["DCIM/Camera/a.jpg"])
+        assertEquals(MediaSyncState.PENDING_UPLOAD, phone.row("a.jpg").syncState)
+        assertTrue(nas.manifest.items.isEmpty())
+    }
+
+    @Test
+    fun `a corrupted download is discarded and not recorded`() = runTest {
+        val phone = phone()
+        val hash = remotePhoto("r.jpg", 7)
+        phone.source.corruptOnCreate = true
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(0, result.summary.downloaded)
+        assertEquals(1, result.summary.problems.size)
+        assertTrue(phone.source.files.isEmpty())
+        assertNull(phone.dao.table.value[hash])
+    }
+
+    @Test
+    fun `a folder Android refuses is reported, not fatal`() = runTest {
+        val phone = phone()
+        remotePhoto("r.jpg", 7, path = "WhatsApp/Media/")
+        remotePhoto("ok.jpg", 8)
+        phone.source.rejectFolders = true
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(2, result.summary.problems.size)
+        assertEquals(0, result.summary.downloaded)
+    }
+
+    @Test
+    fun `a download that would clash with an existing local name is discarded`() = runTest {
+        val phone = phone()
+        remotePhoto("r.jpg", 7)
+        phone.source.renameOnCreate = true
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.problems.size)
+        assertTrue(phone.source.files.isEmpty())
+    }
+
+    @Test
+    fun `when Android needs the user to approve a delete the row is left alone`() = runTest {
+        val phone = phone()
+        val files = phone.library(20)
+        phone.sync(nas)
+        val hash = fastHash(files[0].content)
+        nas.manifest = nas.manifest.copy(
+            revision = 2,
+            items = nas.manifest.items + (hash to nas.manifest.items.getValue(hash).copy(isDeleted = true, updatedAtMillis = 90_000)),
+        )
+        now += 100_000
+        phone.source.deleteResult = DeleteResult.NeedsUserConfirmation
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(listOf(hash), result.needsSystemDelete.map { it.contentHash })
+        assertEquals(MediaSyncState.SYNCED, phone.dao.table.value.getValue(hash).syncState)
+
+        phone.engine.recordLocalDeletes(listOf(hash))
+        val row = phone.dao.table.value.getValue(hash)
+        assertEquals(MediaSyncState.DELETED_TOMBSTONE, row.syncState)
+        assertNull(row.mediaStoreId)
+    }
+
+    @Test
+    fun `a change another device saves during our sync is merged, not overwritten`() = runTest {
+        val phone = phone()
+        phone.addFile("a.jpg", 3)
+        var injected = false
+        nas.onMediaPut = {
+            if (!injected) {
+                injected = true
+                remotePhoto("other.jpg", 55) // the other device finishes while we are uploading
+            }
+        }
+
+        completed(phone.sync(nas))
+
+        val names = nas.manifest.items.values.map { it.displayName }.toSet()
+        assertEquals(setOf("a.jpg", "other.jpg"), names)
+    }
+
+    @Test
+    fun `identical files on two devices are one item that never moves bytes the second time`() = runTest {
+        val first = phone()
+        first.addFile("a.jpg", 3)
+        first.sync(nas)
+        val second = phone()
+        second.addFile("a.jpg", 3)
+
+        val result = completed(second.sync(nas))
+
+        assertEquals(0, result.summary.uploaded + result.summary.downloaded)
+        assertEquals(1, nas.mediaPuts.size)
+        assertEquals(MediaSyncState.SYNCED, second.row("a.jpg").syncState)
+    }
+
+    @Test
+    fun `an unreachable NAS with bad credentials is an error, not Offline`() = runTest {
+        val phone = phone()
+        val rejecting = object : com.localgallery.data.remote.NasClient by nas {
+            override suspend fun checkConnection() =
+                com.localgallery.data.remote.NasResult.Failure(com.localgallery.data.remote.NasError.Unauthorized(401))
+        }
+
+        val outcome = phone.engine.run(rejecting)
+
+        assertTrue(outcome is SyncOutcome.Failed)
+    }
+}

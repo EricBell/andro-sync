@@ -12,6 +12,15 @@ import com.localgallery.data.local.ContentResolverMediaStoreSource
 import com.localgallery.data.local.GalleryDatabase
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.sync.Hasher
+import com.localgallery.sync.SyncController
+import com.localgallery.sync.SyncEngine
+import com.localgallery.sync.SyncLog
+import com.localgallery.sync.SyncWorker
+import com.localgallery.ui.onboarding.MediaAccess
+import com.localgallery.ui.onboarding.Permissions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 private val Context.nasDataStore: DataStore<Preferences> by preferencesDataStore(name = "nas_settings")
 
@@ -29,4 +38,22 @@ class AppContainer(context: Context) {
 
     val nasSettingsStore: NasSettingsStore by lazy { NasSettingsStore(appContext.nasDataStore, KeystoreSecretCipher()) }
     val nasRepository: NasRepository by lazy { NasRepository(nasSettingsStore) }
+
+    val syncLog: SyncLog by lazy { SyncLog() }
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val syncEngine: SyncEngine by lazy {
+        SyncEngine(database.mediaDao(), repository, mediaStoreSource, hasher, syncLog)
+    }
+    val syncController: SyncController by lazy {
+        SyncController(
+            scope = appScope,
+            engine = syncEngine,
+            nasRepository = nasRepository,
+            mediaStore = mediaStoreSource,
+            log = syncLog,
+            fullAccess = { Permissions.mediaAccess(appContext) == MediaAccess.FULL },
+            localNetworkAllowed = { Permissions.localNetworkGranted(appContext) },
+            scheduleBackgroundSync = { SyncWorker.enqueue(appContext) },
+        )
+    }
 }

@@ -1,0 +1,149 @@
+package com.localgallery.sync
+
+import android.content.IntentSender
+import com.localgallery.data.NasRepository
+import com.localgallery.data.local.MediaStoreSource
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/** Android's own "allow this app to delete these files?" prompt for deletes it could not do silently. */
+class SystemDeleteRequest(val items: List<SystemDeleteItem>, val intentSender: IntentSender)
+
+/**
+ * What the app talks to for sync: starts runs (app open, pull-to-refresh, WorkManager), applies the first-sync
+ * rule, and exposes [state] for the UI. One run at a time.
+ */
+class SyncController(
+    private val scope: CoroutineScope,
+    private val engine: SyncEngine,
+    private val nasRepository: NasRepository,
+    private val mediaStore: MediaStoreSource,
+    private val log: SyncLog,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** True when the app can see the whole library (not just selected photos). */
+    private val fullAccess: () -> Boolean,
+    /** False when Android is blocking this app from the home network (Android 17 local-network permission). */
+    private val localNetworkAllowed: () -> Boolean,
+    /** Queues a background sync (WorkManager) so an interrupted run can finish while the app is closed. */
+    private val scheduleBackgroundSync: () -> Unit = {},
+) {
+    private val mutableState = MutableStateFlow<SyncState>(SyncState.Idle)
+    val state: StateFlow<SyncState> = mutableState
+
+    private val mutableSystemDelete = MutableStateFlow<SystemDeleteRequest?>(null)
+    val systemDelete: StateFlow<SystemDeleteRequest?> = mutableSystemDelete
+
+    private val running = AtomicBoolean(false)
+    private var lastFinishedMillis = 0L
+
+    /** Starts a sync in the background. [automatic] runs (app open) are skipped if one just finished. */
+    fun requestSync(automatic: Boolean, approvedDeletes: Set<String> = emptySet()) {
+        scope.launch { sync(automatic, approvedDeletes) }
+    }
+
+    /** Runs a sync and returns where it ended up. Returns the current state if one is already running. */
+    suspend fun sync(automatic: Boolean = false, approvedDeletes: Set<String> = emptySet()): SyncState {
+        if (!running.compareAndSet(false, true)) return mutableState.value
+        try {
+            if (automatic && clock() - lastFinishedMillis < AUTO_SYNC_MIN_GAP_MS) return mutableState.value
+            val settings = nasRepository.settings.first()
+            if (!settings.isConfigured) return set(SyncState.NotConfigured)
+            if (!localNetworkAllowed()) {
+                log.warn("Local network access is not allowed for this app, so the NAS cannot be reached.")
+                return set(SyncState.Error("Allow local network access for this app in its settings so it can reach your NAS."))
+            }
+            val nas = nasRepository.client(settings) ?: return set(SyncState.NotConfigured)
+
+            // Until one sync has finished against this NAS, only copy files; never delete anything.
+            val options = SyncOptions(
+                fullAccess = fullAccess(),
+                allowDeletes = settings.lastSyncMillis != null,
+                approvedDeletes = approvedDeletes,
+            )
+            if (!options.allowDeletes) log.info("First sync with this NAS: copying only, no deletes.")
+            val outcome = try {
+                engine.run(nas, options) { mutableState.value = it }
+            } catch (e: CancellationException) {
+                mutableState.value = SyncState.Idle
+                throw e
+            } catch (e: Exception) {
+                val message = "Sync failed unexpectedly: ${e.message ?: e.javaClass.simpleName}"
+                log.error(message)
+                SyncOutcome.Failed(message)
+            }
+            lastFinishedMillis = clock()
+            return set(finish(outcome))
+        } finally {
+            running.set(false)
+        }
+    }
+
+    private suspend fun finish(outcome: SyncOutcome): SyncState = when (outcome) {
+        SyncOutcome.Offline -> SyncState.Offline
+        is SyncOutcome.Failed -> SyncState.Error(outcome.message)
+        is SyncOutcome.Completed -> {
+            nasRepository.recordSync(clock())
+            if (outcome.needsSystemDelete.isNotEmpty()) offerSystemDelete(outcome.needsSystemDelete)
+            if (outcome.heldDeletes.isNotEmpty()) {
+                SyncState.AwaitingDeleteConfirmation(outcome.heldDeletes)
+            } else {
+                SyncState.Completed(outcome.summary, clock())
+            }
+        }
+    }
+
+    private fun offerSystemDelete(items: List<SystemDeleteItem>) {
+        val sender = mediaStore.deleteRequest(items.map { it.mediaStoreId to it.isVideo })
+        if (sender == null) {
+            log.warn("${items.size} files need your approval to delete, but Android cannot ask for it.")
+        } else {
+            mutableSystemDelete.value = SystemDeleteRequest(items, sender)
+        }
+    }
+
+    /** The user approved Android's delete prompt (or declined it). */
+    fun onSystemDeleteResult(approved: Boolean) {
+        val request = mutableSystemDelete.value ?: return
+        mutableSystemDelete.value = null
+        if (approved) {
+            scope.launch { engine.recordLocalDeletes(request.items.map { it.contentHash }) }
+        } else {
+            log.info("Delete of ${request.items.size} files was declined; it will be offered again next sync.")
+        }
+    }
+
+    /** The app left the foreground. If a sync is mid-way, let WorkManager finish it on an unmetered network. */
+    fun onAppBackgrounded() {
+        val current = mutableState.value
+        if (current is SyncState.Checking || current is SyncState.Syncing) scheduleBackgroundSync()
+    }
+
+    /** The user confirmed the deletes the safety fuse held back. */
+    fun confirmDeletes() {
+        val awaiting = mutableState.value as? SyncState.AwaitingDeleteConfirmation ?: return
+        log.info("User confirmed ${awaiting.items.size} held deletes.")
+        requestSync(automatic = false, approvedDeletes = awaiting.items.map { it.contentHash }.toSet())
+    }
+
+    /** The user said no. Nothing is deleted; the same deletes are offered again on the next sync. */
+    fun dismissDeleteConfirmation() {
+        if (mutableState.value is SyncState.AwaitingDeleteConfirmation) {
+            log.info("User declined the held deletes; nothing was deleted.")
+            mutableState.value = SyncState.Idle
+        }
+    }
+
+    private fun set(state: SyncState): SyncState {
+        mutableState.value = state
+        return state
+    }
+
+    private companion object {
+        const val AUTO_SYNC_MIN_GAP_MS = 60_000L
+    }
+}

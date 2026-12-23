@@ -17,7 +17,10 @@ import com.localgallery.ui.theme.LocalGalleryTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: GalleryViewModel by viewModels {
-        GalleryViewModel.Factory((application as LocalGalleryApp).container.repository)
+        GalleryViewModel.Factory(
+            (application as LocalGalleryApp).container.repository,
+            (application as LocalGalleryApp).container.syncController,
+        )
     }
 
     private val settingsViewModel: SettingsViewModel by viewModels {

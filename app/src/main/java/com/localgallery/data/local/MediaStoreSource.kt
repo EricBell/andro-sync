@@ -2,6 +2,8 @@ package com.localgallery.data.local
 
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
+import android.content.IntentSender
 import android.content.Context
 import android.database.ContentObserver
 import android.database.Cursor
@@ -12,6 +14,8 @@ import android.provider.MediaStore
 import com.localgallery.sync.RandomAccessSource
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,6 +39,19 @@ data class ScannedMedia(
     val isVideo: Boolean,
 )
 
+/** What happened when asked to delete a local file. */
+sealed interface DeleteResult {
+    data object Deleted : DeleteResult
+
+    /** The file was already gone. Same outcome as [Deleted] for sync purposes. */
+    data object AlreadyGone : DeleteResult
+
+    /** Android wants the user to approve this delete (the app does not own the file and lacks All Files Access). */
+    data object NeedsUserConfirmation : DeleteResult
+
+    data class Failed(val message: String) : DeleteResult
+}
+
 /**
  * The only place that talks to Android's `MediaStore`. The repository sees just this interface, so tests
  * can substitute a fake.
@@ -51,6 +68,35 @@ interface MediaStoreSource {
 
     /** Emits whenever the system media index changes (photo taken, file added/removed/moved). */
     fun changes(): Flow<Unit>
+
+    /** Streams the file's bytes for upload. Caller must close it. Throws [IOException] if unreadable. */
+    fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream
+
+    /**
+     * Creates a new item at [relativePath]/[displayName] and fills it via [write]. The item stays hidden from other
+     * apps until [write] finishes; if it throws, the half-written item is removed. Returns what the system now
+     * reports for it, which may carry a different [ScannedMedia.displayName] if the name was already taken.
+     * Throws [IllegalArgumentException] if Android does not allow that folder for this kind of media.
+     */
+    suspend fun createItem(
+        relativePath: String,
+        displayName: String,
+        mimeType: String,
+        isVideo: Boolean,
+        dateTakenMillis: Long,
+        write: suspend (OutputStream) -> Unit,
+    ): ScannedMedia
+
+    /** Moves/renames an existing item without touching its bytes. Throws if not permitted. */
+    suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String)
+
+    suspend fun delete(mediaStoreId: Long, isVideo: Boolean): DeleteResult
+
+    /**
+     * A system "allow this app to delete these files" prompt for items [delete] could not remove silently, or null
+     * if the platform cannot offer one. The caller launches it and treats RESULT_OK as "all deleted".
+     */
+    fun deleteRequest(items: List<Pair<Long, Boolean>>): IntentSender?
 }
 
 class ContentResolverMediaStoreSource(
@@ -60,7 +106,11 @@ class ContentResolverMediaStoreSource(
 
     private val resolver: ContentResolver = context.applicationContext.contentResolver
 
-    override suspend fun queryAll(): List<ScannedMedia> = withContext(ioDispatcher) {
+    override suspend fun queryAll(): List<ScannedMedia> = query(onlyId = null)
+
+    private suspend fun queryOne(id: Long): ScannedMedia? = query(onlyId = id).firstOrNull()
+
+    private suspend fun query(onlyId: Long?): List<ScannedMedia> = withContext(ioDispatcher) {
         // The Files table gives one id space across images and videos (Images/Video tables can reuse ids).
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
         val projection = arrayOf(
@@ -74,12 +124,16 @@ class ContentResolverMediaStoreSource(
             MediaStore.Files.FileColumns.DURATION,
             MediaStore.Files.FileColumns.MEDIA_TYPE,
         )
-        val selection =
+        var selection =
             "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?) AND ${MediaStore.Files.FileColumns.SIZE} > 0"
-        val args = arrayOf(
+        var args = arrayOf(
             MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
             MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
         )
+        if (onlyId != null) {
+            selection += " AND ${MediaStore.Files.FileColumns._ID} = ?"
+            args += onlyId.toString()
+        }
 
         val result = ArrayList<ScannedMedia>()
         val cursor = resolver.query(collection, projection, selection, args, null)
@@ -127,6 +181,72 @@ class ContentResolverMediaStoreSource(
             pfd.close()
             throw t
         }
+    }
+
+    override fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream =
+        resolver.openInputStream(typedUri(mediaStoreId, isVideo)) ?: throw IOException("Cannot open media $mediaStoreId")
+
+    override suspend fun createItem(
+        relativePath: String,
+        displayName: String,
+        mimeType: String,
+        isVideo: Boolean,
+        dateTakenMillis: Long,
+        write: suspend (OutputStream) -> Unit,
+    ): ScannedMedia = withContext(ioDispatcher) {
+        val collection = if (isVideo) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            if (dateTakenMillis > 0) put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMillis)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: throw IOException("Android refused to create $displayName")
+        try {
+            val out = resolver.openOutputStream(uri) ?: throw IOException("Cannot write $displayName")
+            out.use { write(it) }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (t: Throwable) {
+            // Never leave a half-downloaded, invisible file behind.
+            try {
+                resolver.delete(uri, null, null)
+            } catch (_: Exception) {
+            }
+            throw t
+        }
+        queryOne(ContentUris.parseId(uri)) ?: throw IOException("$displayName was created but could not be read back")
+    }
+
+    override suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String) {
+        withContext(ioDispatcher) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            }
+            val updated = resolver.update(typedUri(mediaStoreId, isVideo), values, null, null)
+            if (updated != 1) throw IOException("Android did not move $displayName")
+        }
+    }
+
+    override suspend fun delete(mediaStoreId: Long, isVideo: Boolean): DeleteResult = withContext(ioDispatcher) {
+        try {
+            if (resolver.delete(typedUri(mediaStoreId, isVideo), null, null) > 0) DeleteResult.Deleted else DeleteResult.AlreadyGone
+        } catch (e: SecurityException) {
+            // Not our file and no All Files Access: Android needs the user to approve (createDeleteRequest).
+            DeleteResult.NeedsUserConfirmation
+        } catch (e: Exception) {
+            DeleteResult.Failed(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    override fun deleteRequest(items: List<Pair<Long, Boolean>>): IntentSender? {
+        if (items.isEmpty()) return null
+        return MediaStore.createDeleteRequest(resolver, items.map { (id, video) -> typedUri(id, video) }).intentSender
     }
 
     override fun changes(): Flow<Unit> = callbackFlow {

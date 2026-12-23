@@ -70,6 +70,24 @@ class NasSettingsStoreTest {
     }
 
     @Test
+    fun `last sync survives re-saving the same NAS but resets for a different NAS or user`() = runBlocking {
+        val store = store()
+        val settings = NasSettings("https://nas/Eric/", "eric", "pw")
+        store.save(settings)
+        store.setLastSync(1234)
+
+        store.save(settings.copy(password = "changed"))
+        assertEquals(1234L, store.settings.first().lastSyncMillis)
+
+        store.save(settings.copy(baseUrl = "https://nas/Other/"))
+        assertNull(store.settings.first().lastSyncMillis)
+
+        store.setLastSync(99)
+        store.save(settings.copy(baseUrl = "https://nas/Other/", username = "wife"))
+        assertNull(store.settings.first().lastSyncMillis)
+    }
+
+    @Test
     fun `nothing saved means not configured`() = runBlocking {
         val read = store().settings.first()
         assertFalse(read.isConfigured)

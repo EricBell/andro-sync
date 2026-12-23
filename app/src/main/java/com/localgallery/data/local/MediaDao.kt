@@ -23,6 +23,10 @@ interface MediaDao {
     @Query("SELECT * FROM media WHERE mediaStoreId IS NOT NULL")
     suspend fun getAllLinked(): List<MediaEntity>
 
+    /** Every row, including tombstones and rows only known from the NAS. Used by the sync engine. */
+    @Query("SELECT * FROM media")
+    suspend fun getAll(): List<MediaEntity>
+
     @Query("SELECT * FROM media WHERE contentHash = :hash")
     suspend fun get(hash: String): MediaEntity?
 
