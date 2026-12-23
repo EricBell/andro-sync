@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gallery mockup (Samsung Gallery style, NAS sync)</title>
+<style>
+:root{
+  --bg:#000; --fg:#fff; --dim:#a8a8a8; --pill:rgba(44,44,46,.94); --pill-active:rgba(120,120,125,.45);
+  --accent:#3e91ff; --warn:#ffb020; --err:#ff5d5d; --ok:#4cd98a; --card:#1c1c1e; --line:#2c2c2e;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{background:#17181a;color:var(--fg);font-family:Roboto,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+svg{display:block}
+
+/* ---------- mock controls (outside device) ---------- */
+.controls{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:center;padding:10px 12px;font-size:13px;color:#cfd0d2}
+.controls .seg{display:flex;background:#2a2b2e;border-radius:18px;overflow:hidden}
+.controls .seg button{padding:7px 14px;color:#cfd0d2}
+.controls .seg button.on{background:var(--accent);color:#fff}
+.controls select,.controls .btn{background:#2a2b2e;color:#e5e5e5;border:0;border-radius:16px;padding:7px 12px;font-size:13px;cursor:pointer}
+.controls .btn:hover{background:#38393d}
+.stagewrap{flex:1;min-height:0;width:100%;display:flex;align-items:flex-start;justify-content:center;overflow:hidden}
+
+/* ---------- device ---------- */
+.device{position:relative;width:400px;height:860px;background:#000;border-radius:34px;overflow:hidden;box-shadow:0 0 0 8px #2b2c2f,0 20px 60px rgba(0,0,0,.6);transform-origin:top center;flex:none;--cols:3}
+.device[data-device=tablet]{width:1024px;height:700px;border-radius:24px;--cols:6}
+.status{position:absolute;top:0;left:0;right:0;height:36px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:14px;font-weight:600;z-index:130;pointer-events:none}
+.status .r{display:flex;gap:6px;align-items:center;font-size:12px}
+.status .batt{background:#8a8a8f;color:#000;border-radius:9px;padding:1px 7px;font-weight:700}
+.sysnav{position:absolute;bottom:0;left:0;right:0;height:46px;background:#000;display:flex;justify-content:center;gap:70px;align-items:center;z-index:90;color:#ddd}
+.sysnav i{display:block;width:16px;height:16px;border:2px solid #ddd;border-radius:3px}
+.sysnav i:nth-child(1){border-width:0 2px;width:14px}
+.sysnav i:nth-child(2){border-radius:50%;width:18px;height:18px}
+.sysnav i:nth-child(3){border:0;width:12px;height:12px;border-left:2px solid #ddd;border-bottom:2px solid #ddd;transform:rotate(45deg)}
+.app{position:absolute;inset:0 0 46px 0;overflow:hidden}
+.device[data-device=tablet] .page{left:92px}
+
+.page{position:absolute;inset:0;display:none}
+.page.on{display:block}
+.scroll{position:absolute;inset:0;overflow-y:auto;padding:104px 0 150px;scrollbar-width:none}
+.scroll::-webkit-scrollbar{display:none}
+.device[data-device=tablet] .scroll{padding-bottom:90px}
+
+/* top bar */
+.top{position:absolute;top:36px;left:0;right:0;height:68px;display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:0 14px;z-index:20;background:linear-gradient(#000 60%,transparent)}
+.top .ib{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;position:relative}
+.top .ib:active{background:#222}
+.top .ttl{margin-right:auto;font-size:22px;font-weight:700;padding-left:10px}
+.top .badge{position:absolute;top:8px;right:8px;width:10px;height:10px;border-radius:50%;border:2px solid #000}
+.spin{animation:spin 1.1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* sync chip */
+.chip{display:inline-flex;align-items:center;gap:8px;margin:0 16px 4px;padding:7px 14px;border-radius:18px;font-size:13px;background:#1c1c1e;color:#cfcfd2}
+.chip.syncing{color:var(--accent)} .chip.offline{color:var(--warn)} .chip.error{color:var(--err)}
+.ptr{height:0;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;color:var(--dim);font-size:13px;transition:height .15s}
+
+h2.day{font-size:26px;font-weight:700;margin:26px 16px 12px}
+.grid{display:grid;grid-template-columns:repeat(var(--cols),1fr);gap:2px}
+.thumb{position:relative;aspect-ratio:1;background-size:cover;background-position:center;background-color:#222;cursor:pointer;user-select:none;transition:transform .12s}
+.thumb.sel{transform:scale(.86);border-radius:6px}
+.thumb .dur{position:absolute;left:8px;bottom:6px;display:flex;align-items:center;gap:3px;font-size:14px;font-weight:600;text-shadow:0 1px 3px #000}
+.thumb .chk{position:absolute;left:8px;top:8px;width:24px;height:24px;border-radius:50%;border:2px solid #fff;display:grid;place-items:center;background:rgba(0,0,0,.25)}
+.thumb.sel .chk{background:var(--accent);border-color:var(--accent)}
+.thumb .st{position:absolute;right:6px;bottom:6px;width:9px;height:9px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px rgba(0,0,0,.5)}
+
+/* floating nav pill */
+.nav{position:absolute;left:14px;right:14px;bottom:14px;height:78px;background:var(--pill);border-radius:40px;display:flex;align-items:center;justify-content:space-around;padding:0 8px;z-index:25;backdrop-filter:blur(12px)}
+.nav .it{flex:1;height:60px;border-radius:30px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;color:#ddd;position:relative;max-width:110px}
+.nav .it.active{background:var(--pill-active);color:#fff;font-weight:700}
+.nav .dot{position:absolute;top:9px;right:30px;width:9px;height:9px;border-radius:50%;background:#ff7a1a}
+.device[data-device=tablet] .nav{left:0;top:0;bottom:0;right:auto;width:92px;height:auto;border-radius:0;flex-direction:column;justify-content:flex-start;gap:10px;padding:56px 8px 0;background:#111;z-index:25}
+.device[data-device=tablet] .nav .it{flex:none;width:76px;height:70px;max-width:none}
+.device[data-device=tablet] .nav .dot{right:20px}
+.selbar{position:absolute;left:30px;right:30px;bottom:16px;height:72px;background:var(--pill);border-radius:36px;display:none;align-items:center;justify-content:space-around;z-index:26}
+.selbar.on{display:flex}
+.selbar button{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;padding:6px 14px;border-radius:20px}
+.selbar button:disabled{opacity:.35}
+.device[data-device=tablet] .selbar{left:330px;right:240px}
+
+/* generic pages */
+.pg-title{font-size:30px;font-weight:700;margin:0 18px 16px}
+.albums{display:grid;grid-template-columns:repeat(2,1fr);gap:18px 14px;padding:0 16px}
+.device[data-device=tablet] .albums{grid-template-columns:repeat(5,1fr)}
+.album .cover{aspect-ratio:1;border-radius:20px;background-size:cover;background-position:center;position:relative}
+.album .nm{margin-top:8px;font-size:15px;font-weight:600}
+.album .ct{font-size:13px;color:var(--dim)}
+.album .cl{position:absolute;right:8px;bottom:8px;width:26px;height:26px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center;color:var(--ok)}
+.cards{padding:0 16px;display:grid;gap:12px}
+.device[data-device=tablet] .cards{grid-template-columns:repeat(3,1fr)}
+.card{background:var(--card);border-radius:22px;padding:18px;display:flex;gap:14px;align-items:center;text-align:left;width:100%}
+.card .ic{width:46px;height:46px;border-radius:14px;background:#2a2a2d;display:grid;place-items:center;color:var(--accent);flex:none}
+.card .t{font-weight:600;font-size:16px}.card .s{font-size:13px;color:var(--dim);margin-top:2px}
+.rows{margin:0 16px;background:var(--card);border-radius:22px;overflow:hidden}
+.row{display:flex;align-items:center;gap:14px;padding:16px 18px;width:100%;text-align:left;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}
+.row .t{font-size:16px}.row .s{font-size:13px;color:var(--dim);margin-top:2px}
+.row .grow{flex:1;min-width:0}
+.status-card{margin:0 16px 16px;background:var(--card);border-radius:22px;padding:18px;display:flex;gap:14px;align-items:center}
+
+/* overlays */
+.overlay{position:absolute;inset:0;background:#000;z-index:40;display:none}
+.overlay.on{display:block}
+.ohead{position:absolute;top:36px;left:0;right:0;height:64px;display:flex;align-items:center;gap:8px;padding:0 10px;z-index:3;background:#000}
+.ohead .ib{width:46px;height:46px;border-radius:50%;display:grid;place-items:center}
+.ohead .ib:active{background:#222}
+.ohead .ttl{font-size:21px;font-weight:700}
+.obody{position:absolute;inset:0;overflow-y:auto;padding:112px 0 40px;scrollbar-width:none}
+.obody::-webkit-scrollbar{display:none}
+.field{margin:0 16px 14px}
+.field label{display:block;font-size:13px;color:var(--dim);margin:0 4px 6px}
+.field input{width:100%;background:var(--card);border:1px solid var(--line);color:#fff;border-radius:16px;padding:14px 16px;font-size:16px;outline:none}
+.field input:focus{border-color:var(--accent)}
+.btn-main{background:var(--accent);color:#fff;border-radius:24px;padding:13px 22px;font-weight:600;font-size:15px}
+.btn-main:disabled{opacity:.4}
+.btn-sec{background:#2a2a2d;border-radius:24px;padding:13px 22px;font-weight:600;font-size:15px}
+.btn-txt{color:var(--accent);padding:10px 14px;font-weight:600;font-size:15px;border-radius:20px}
+.sw{width:50px;height:30px;border-radius:15px;background:#555;position:relative;flex:none;transition:.15s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:.15s}
+.sw.on{background:var(--accent)} .sw.on::after{left:23px}
+.tag{font-size:12px;padding:3px 9px;border-radius:10px;background:#2a2a2d}
+.tag.ok{color:var(--ok)}.tag.bad{color:var(--warn)}
+.sec{margin:22px 22px 8px;font-size:13px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.log{margin:0 16px;font:12.5px/1.5 ui-monospace,Menlo,monospace;background:var(--card);border-radius:18px;padding:12px 14px}
+.log div{padding:3px 0;border-bottom:1px solid #262628;word-break:break-word}.log div:last-child{border:0}
+.log .INFO{color:#cfd}.log .WARN{color:var(--warn)}.log .ERROR{color:var(--err)}.log .t{color:#777}
+
+/* viewer */
+.viewer{position:absolute;inset:0;background:#000;z-index:45;display:none;overflow:hidden}
+.viewer.on{display:block}
+.vstage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;touch-action:pan-y;cursor:grab}
+.vreal{width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;transition:transform .2s}
+.vimg{width:100%;background-size:cover;background-position:center;transition:transform .2s}
+.vimg.contain{background-size:contain;background-repeat:no-repeat}
+.device[data-device=tablet] .vimg{width:auto;height:70%}
+.vchrome{transition:opacity .2s}
+.vchrome.hide{opacity:0;pointer-events:none}
+.vback{position:absolute;top:50px;left:16px;width:70px;height:70px;border-radius:50%;background:var(--pill);display:grid;place-items:center;z-index:3}
+.vtr{position:absolute;top:50px;right:16px;height:70px;border-radius:35px;background:var(--pill);display:flex;align-items:center;padding:0 12px;gap:4px;z-index:3}
+.vtr button{width:48px;height:48px;border-radius:50%;display:grid;place-items:center}
+.vctl{position:absolute;left:14px;right:14px;bottom:232px;display:flex;align-items:center;justify-content:space-between;z-index:3}
+.vctl .round{width:56px;height:56px;border-radius:50%;background:var(--pill);display:grid;place-items:center}
+.vctl .play{height:56px;border-radius:28px;background:var(--pill);display:flex;align-items:center;gap:14px;padding:0 22px;font-size:18px}
+.film{position:absolute;left:0;right:0;bottom:116px;height:88px;display:flex;align-items:center;gap:6px;overflow-x:auto;padding:0 50%;scrollbar-width:none;z-index:3}
+.film::-webkit-scrollbar{display:none}
+.film .f{flex:none;width:52px;height:72px;border-radius:6px;background-size:cover;background-position:center;opacity:.8;transition:.15s}
+.film .f.cur{width:112px;height:86px;border:2px solid #fff;opacity:1}
+.vact{position:absolute;left:50px;right:50px;bottom:22px;height:78px;border-radius:39px;background:var(--pill);display:flex;align-items:center;justify-content:space-around;z-index:3}
+.vact button{width:56px;height:56px;border-radius:50%;display:grid;place-items:center}
+.vact button:active{background:#444}
+.device[data-device=tablet] .vact{left:30%;right:30%;bottom:16px}
+.device[data-device=tablet] .film{bottom:104px}
+.device[data-device=tablet] .vctl{bottom:196px}
+.vnav{position:absolute;top:50%;width:48px;height:48px;border-radius:50%;background:rgba(40,40,42,.7);display:none;place-items:center;z-index:3}
+.vnav{display:grid!important;margin-top:-24px}
+.vcount{position:absolute;top:66px;left:50%;transform:translateX(-50%);background:var(--pill);border-radius:18px;padding:7px 14px;font-size:14px;z-index:3;white-space:nowrap}
+.vnav.l{left:16px}.vnav.r{right:16px}
+
+/* layer (sheets/dialogs/menus/toast) */
+#layer{position:absolute;inset:0;z-index:100;display:none}
+#layer.on{display:block}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.6)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#1d1d1f;border-radius:28px 28px 0 0;padding:14px 18px 62px;max-height:80%;overflow-y:auto;animation:up .2s}
+.device[data-device=tablet] .sheet{left:50%;right:auto;width:480px;transform:translateX(-50%);bottom:30px;border-radius:28px;padding-bottom:20px}
+@keyframes up{from{transform:translateY(40px);opacity:0}}
+.sheet .grab{width:40px;height:4px;border-radius:2px;background:#555;margin:0 auto 16px}
+.sheet h3{margin:0 4px 12px;font-size:19px}
+.dialog{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(340px,86%);background:#252527;border-radius:28px;padding:26px 24px 14px}
+.dialog h3{margin:0 0 10px;font-size:20px;text-align:center}
+.dialog p{margin:0 0 16px;color:#c9c9cc;font-size:15px;line-height:1.45;text-align:center}
+.dialog .bt{display:flex;gap:4px;border-top:1px solid #3a3a3c;margin:0 -24px;padding-top:6px}
+.dialog .bt button{flex:1;padding:14px 4px;font-weight:600;font-size:16px;color:var(--accent);border-radius:20px}
+.dialog .bt button.danger{color:var(--err)}
+.fuse{display:flex;gap:10px;align-items:center;justify-content:center;color:var(--warn);margin-bottom:10px}
+.popmenu{position:absolute;top:92px;right:14px;min-width:200px;background:#2a2a2d;border-radius:20px;padding:8px 0;box-shadow:0 8px 30px rgba(0,0,0,.6)}
+.popmenu button{display:block;width:100%;text-align:left;padding:13px 22px;font-size:16px}
+.popmenu button:active{background:#3a3a3d}
+.flist button{display:flex;align-items:center;gap:16px;width:100%;padding:14px 8px;border-radius:16px;font-size:16px;text-align:left}
+.flist button:active{background:#2c2c2e}
+.flist .c{margin-left:auto;color:var(--dim);font-size:14px}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:8px 10px;font-size:14px;margin:0 4px}
+.kv span:nth-child(odd){color:var(--dim)} .kv span{word-break:break-all}
+.toast{position:absolute;left:50%;bottom:120px;transform:translateX(-50%);background:#3a3a3c;color:#fff;padding:12px 20px;border-radius:24px;font-size:14px;z-index:120;max-width:84%;text-align:center;animation:up .2s;pointer-events:none}
+
+/* onboarding */
+.onb{position:absolute;inset:0;z-index:110;background:#000;display:none;flex-direction:column;padding:90px 24px 70px;overflow-y:auto}
+.onb.on{display:flex}
+.onb h1{font-size:30px;margin:0 0 8px}
+.onb .lead{color:var(--dim);font-size:15px;line-height:1.45;margin:0 0 26px}
+.onb .perm{background:var(--card);border-radius:22px;padding:16px;display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.onb .perm .ic{width:44px;height:44px;border-radius:14px;background:#2a2a2d;display:grid;place-items:center;color:var(--accent);flex:none}
+.onb .perm .grow{flex:1}.onb .perm .t{font-weight:600}.onb .perm .s{font-size:13px;color:var(--dim);margin-top:2px}
+.onb .go{margin-top:auto;padding-top:20px}
+.onb .go button{width:100%}
+.note{font-size:12.5px;line-height:1.5;color:#aaa;max-width:760px;text-align:center;padding:0 12px 8px}
+</style>
+</head>
+<body>
+
+<div class="controls">
+  <div class="seg" id="devSeg"><button data-dev="phone" class="on">Phone</button><button data-dev="tablet">Tablet</button></div>
+  <label>NAS state
+    <select id="syncSel">
+      <option value="synced">Synced</option>
+      <option value="syncing">Syncing</option>
+      <option value="offline">Offline</option>
+      <option value="error">Error</option>
+    </select>
+  </label>
+  <button class="btn" id="btnPtr">Simulate pull-to-refresh</button>
+  <button class="btn" id="btnFuse">Trigger delete safety fuse</button>
+  <button class="btn" id="btnOnb">Show onboarding</button>
+  <button class="btn" id="btnReset">Reset</button>
+</div>
+<details class="note"><summary style="cursor:pointer;color:#fff;font-weight:600">How to browse images / other tips</summary><b style="color:#fff;font-size:14px">To browse images:</b> <b>1.</b> click any picture in the grid to open it &nbsp;→&nbsp; <b>2.</b> use the ◀ ▶ buttons on the sides, the ← → keys, drag the image, or click the strip at the bottom. The “N / 11” counter shows where you are. Back arrow (top left) returns to the grid.<br>Other: long-press a picture = multi-select · cloud icon = NAS sync · images come from <code>mockup/images/</code> (rerun <code>python3 make-manifest.py</code> after changes).</details>
+
+<div id="srcStatus" style="font-size:13px;font-weight:600;padding:0 12px 4px"></div>
+<div class="stagewrap"><div class="device" id="dev" data-device="phone">
+  <div class="status"><span id="clock">7:14</span><span class="r"><span>📶</span><span class="batt">14</span></span></div>
+
+  <div class="app" id="app">
+    <!-- Pictures -->
+    <section class="page on" id="pg-pictures">
+      <div class="top" id="topPics"></div>
+      <div class="scroll" id="scrollPics"><div class="ptr" id="ptr">Pull to sync</div><div id="picsBody"></div></div>
+    </section>
+    <!-- Albums -->
+    <section class="page" id="pg-albums">
+      <div class="top"><span class="ttl">Albums</span><button class="ib" data-act="toast" data-msg="Search (not in mockup)">__search__</button><button class="ib" data-act="toast" data-msg="Album menu (not in mockup)">__more__</button></div>
+      <div class="scroll" id="albumsBody"></div>
+    </section>
+    <!-- Collections -->
+    <section class="page" id="pg-collections">
+      <div class="top"><span class="ttl">Collections</span></div>
+      <div class="scroll" id="collBody"></div>
+    </section>
+    <!-- Menu -->
+    <section class="page" id="pg-menu">
+      <div class="top"><span class="ttl">Menu</span></div>
+      <div class="scroll" id="menuBody"></div>
+    </section>
+
+    <!-- nav -->
+    <nav class="nav" id="nav"></nav>
+    <div class="selbar" id="selbar"></div>
+
+    <!-- overlays -->
+    <div class="overlay" id="ov-settings"></div>
+    <div class="overlay" id="ov-log"></div>
+    <div class="overlay" id="ov-trash"></div>
+    <div class="overlay" id="ov-queue"></div>
+    <div class="overlay" id="ov-folder"></div>
+
+    <!-- viewer -->
+    <div class="viewer" id="viewer"></div>
+  </div>
+
+  <div class="sysnav"><i></i><i></i><i></i></div>
+  <div id="layer"></div>
+  <div class="onb" id="onb"></div>
+</div></div>
+
+<script src="images.js"></script>
+<script>
+/* ================= icons ================= */
+const P={
+ cloud:"M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM19 18H6c-2.21 0-4-1.79-4-4 0-2.05 1.53-3.76 3.56-3.97l1.07-.11.5-.95C8.08 7.14 9.94 6 12 6c2.62 0 4.88 1.86 5.39 4.43l.3 1.5 1.53.11c1.56.1 2.78 1.41 2.78 2.96 0 1.65-1.35 3-3 3z",
+ cloudDone:"M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM10 17l-3.5-3.5 1.41-1.41L10 14.17 15.18 9l1.41 1.41L10 17z",
+ cloudOff:"M19.35 10.04C18.67 6.59 15.64 4 12 4c-1.48 0-2.85.43-4.01 1.17l1.46 1.46C10.21 6.23 11.08 6 12 6c3.04 0 5.5 2.46 5.5 5.5v.5H19c1.66 0 3 1.34 3 3 0 1.13-.64 2.11-1.56 2.62l1.45 1.45C23.16 18.16 24 16.68 24 15c0-2.64-2.05-4.78-4.65-4.96zM3 5.27l2.75 2.74C2.56 8.15 0 10.77 0 14c0 3.31 2.69 6 6 6h11.73l2 2L21 20.73 4.27 4 3 5.27zM7.73 10l8 8H6c-2.21 0-4-1.79-4-4s1.79-4 4-4h1.73z",
+ sync:"M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
+ search:"M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+ more:"M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
+ back:"M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+ close:"M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+ del:"M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
+ share:"M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z",
+ heart:"M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z",
+ heartF:"M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z",
+ edit:"M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
+ spark:"M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z",
+ check:"M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
+ play:"M8 5v14l11-7z",
+ pause:"M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+ mute:"M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
+ vol:"M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z",
+ fit:"M3 5v4h2V5h4V3H5c-1.1 0-2 .9-2 2zm2 10H3v4c0 1.1.9 2 2 2h4v-2H5v-4zm14 4h-4v2h4c1.1 0 2-.9 2-2v-4h-2v4zm0-16h-4v2h4v4h2V5c0-1.1-.9-2-2-2z",
+ pictures:"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z",
+ albums:"M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z",
+ coll:"M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z",
+ menu:"M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z",
+ folder:"M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
+ move:"M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 12v-3h-4v-2h4v-3l4 4-4 4z",
+ gear:"M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
+ warn:"M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+ info:"M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z",
+ clock:"M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z",
+ list:"M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z",
+ lock:"M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"
+};
+const I=(n,s=24,extra='')=>`<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="currentColor" ${extra}><path d="${P[n]}"/></svg>`;
+document.querySelectorAll('button').forEach(b=>{b.innerHTML=b.innerHTML.replace('__search__',I('search',28)).replace('__more__',I('more',28))});
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+
+/* ================= data ================= */
+function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const DEFAULT_FOLDERS=['Camera','Screenshots','Download','WhatsApp Images','Vacation'];
+let FOLDERS=[...DEFAULT_FOLDERS];
+const fmtB=b=>b>=1048576?(b/1048576).toFixed(1)+' MB':Math.round(b/1024)+' KB';
+const REAL=!!(window.GALLERY_IMAGES&&window.GALLERY_IMAGES.length);
+const DAYS=[['Today',2],['Dec 20',6],['Dec 19',6],['Dec 18',9],['Dec 15',6],['Nov 28',9]];
+let items=[],trash=[];
+function seedReal(){
+  items=[];trash=[];const now=new Date(),cur=now.getFullYear();
+  [...window.GALLERY_IMAGES].sort((a,b)=>b.date.localeCompare(a.date)).forEach((g,i)=>{
+    const d=new Date(g.date);
+    const day=(d.getFullYear()===cur&&d.getMonth()===now.getMonth())?'This month':d.toLocaleDateString('en-US',{month:'long',year:'numeric'});
+    const taken=d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})+' '+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+    items.push({id:i+1,day,taken,src:'images/'+g.path,name:g.name,bytes:g.size,w:g.w,h:g.h,hue:0,kind:'photo',dur:0,doc:false,
+      folder:g.folder||'Camera',ratio:(g.w&&g.h)?g.w/g.h:4/3,fav:false,pending:false});
+  });
+  FOLDERS=[...new Set(items.map(i=>i.folder))];
+}
+function seed(){
+  if(REAL){seedReal();return}
+  FOLDERS=[...DEFAULT_FOLDERS];
+  const r=rng(42);let id=1;items=[];trash=[];
+  DAYS.forEach(([day,n])=>{for(let i=0;i<n;i++){
+    const v=r()<.12, d=r()<.1;
+    items.push({id:id++,day,hue:Math.floor(r()*360),kind:v?'video':'photo',dur:v?5+Math.floor(r()*50):0,doc:!v&&d,
+      folder:d?'Download':FOLDERS[r()<.6?0:Math.floor(r()*5)],ratio:v?16/9:(d?3/4:(r()<.7?4/3:3/4)),fav:false,pending:false});
+  }});
+}
+const state={tab:'pictures',sync:'synced',syncN:0,syncTotal:48,last:'7:14 PM',queued:0,selecting:false,sel:new Set(),
+  vi:-1,playing:true,vt:0,muted:false,fit:false,chrome:true,perm:{media:false,loc:false,all:false},
+  allFiles:true,unmetered:true,onOpen:true,log:[]};
+function logAdd(level,msg){const d=new Date();state.log.unshift({t:d.toTimeString().slice(0,8),level,msg})}
+function seedLog(){state.log=[];[
+ ['INFO','Sync started (trigger: app open)'],['INFO','NAS reachable in 212 ms'],['INFO','Local scan: 3 new, 0 modified, 1 moved'],
+ ['INFO','Manifest rev 41 downloaded'],['INFO','PUT DCIM/Camera/IMG_20241220_1612.jpg (3.1 MB)'],['INFO','MOVE DCIM/Camera/ → DCIM/Vacation/ (hash match, no re-upload)'],
+ ['INFO','Manifest rev 42 committed'],['INFO','Sync finished: 48 items, 0 errors']].reverse().forEach(([l,m])=>logAdd(l,m))}
+
+/* ================= art ================= */
+const artCache={};
+function art(it){
+  if(artCache[it.id])return artCache[it.id];
+  if(it.src)return artCache[it.id]=`url('${encodeURI(it.src).replace(/'/g,'%27')}')`;
+  const h=it.hue;let s;
+  if(it.doc){
+    s=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400"><rect width="300" height="400" fill="hsl(${h},12%,88%)"/><rect x="30" y="34" width="150" height="14" rx="3" fill="hsl(${h},25%,35%)"/>${[...Array(13)].map((_,i)=>`<rect x="30" y="${70+i*24}" width="${110+((i*53+it.id*7)%130)}" height="8" rx="4" fill="hsl(${h},15%,60%)"/>`).join('')}</svg>`;
+  }else{
+    s=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="hsl(${h},55%,26%)"/><stop offset=".62" stop-color="hsl(${(h+35)%360},70%,62%)"/></linearGradient></defs><rect width="400" height="300" fill="url(#g)"/><circle cx="${80+(it.id*47)%240}" cy="${80+(it.id*13)%50}" r="26" fill="hsl(${(h+50)%360},90%,82%)" opacity=".9"/><path d="M0 215 Q100 ${150+it.id%40} 200 205 T400 195 V300 H0Z" fill="hsl(${(h+120)%360},35%,22%)"/><path d="M0 262 Q150 ${220-it.id%30} 400 250 V300 H0Z" fill="hsl(${(h+130)%360},40%,14%)"/></svg>`;
+  }
+  return artCache[it.id]=`url(data:image/svg+xml;base64,${btoa(s)})`;
+}
+const dur=s=>`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+const dur2=s=>`${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+const byId=id=>items.find(i=>i.id==id);
+
+/* ================= layer helpers ================= */
+const layer=$('#layer');
+function openLayer(html){layer.innerHTML=html;layer.classList.add('on')}
+function closeLayer(){layer.classList.remove('on');layer.innerHTML=''}
+function toast(msg){const t=document.createElement('div');t.className='toast';t.textContent=msg;$('#dev').appendChild(t);setTimeout(()=>t.remove(),2400)}
+function sheet(html){openLayer(`<div class="scrim" data-act="closeLayer"></div><div class="sheet"><div class="grab"></div>${html}</div>`)}
+function dialog(html){openLayer(`<div class="scrim" data-act="closeLayer"></div><div class="dialog">${html}</div>`)}
+
+/* ================= top bar / sync ================= */
+function cloudIcon(){
+  const s=state.sync;
+  if(s==='syncing')return I('sync',28,'class="spin"');
+  if(s==='offline')return I('cloudOff',28);
+  if(s==='error')return I('cloud',28);
+  return I('cloudDone',28);
+}
+function chipHtml(){
+  const s=state.sync,q=state.queued?` · ${state.queued} change${state.queued>1?'s':''} queued`:'';
+  if(s==='syncing')return `<span class="chip syncing" data-act="syncSheet">${I('sync',16,'class="spin"')} Syncing ${state.syncN}/${state.syncTotal}</span>`;
+  if(s==='offline')return `<span class="chip offline" data-act="syncSheet">${I('cloudOff',16)} NAS offline${q||' · showing local copy'}</span>`;
+  if(s==='error')return `<span class="chip error" data-act="syncSheet">${I('warn',16)} Sync failed: 401 Unauthorized${q}</span>`;
+  return `<span class="chip" data-act="syncSheet">${I('cloudDone',16)} Last synced ${state.last}${q}</span>`;
+}
+function renderTop(){
+  const t=$('#topPics');
+  if(state.selecting){
+    const all=state.sel.size===items.length;
+    t.innerHTML=`<button class="ib" data-act="exitSel">${I('close',28)}</button><span class="ttl" style="padding-left:6px">${state.sel.size?state.sel.size+' selected':'Select items'}</span><button class="btn-txt" data-act="selAll">${all?'Deselect all':'Select all'}</button>`;
+  }else{
+    t.innerHTML=`<button class="ib" data-act="syncSheet" title="NAS sync status">${cloudIcon()}${state.sync==='error'?'<i class="badge" style="background:var(--err)"></i>':''}${state.sync==='offline'&&state.queued?'<i class="badge" style="background:var(--warn)"></i>':''}</button><button class="ib" data-act="toast" data-msg="Search (not in mockup)">${I('search',28)}</button><button class="ib" data-act="picMenu">${I('more',28)}</button>`;
+  }
+}
+
+/* ================= pictures ================= */
+function thumb(it){
+  const sel=state.sel.has(it.id);
+  return `<div class="thumb ${sel?'sel':''}" data-id="${it.id}" style="background-image:${art(it)}">${it.kind==='video'?`<span class="dur">${I('play',18)} ${dur(it.dur)}</span>`:''}${state.selecting?`<span class="chk">${sel?I('check',16):''}</span>`:''}${it.pending?'<i class="st" title="Pending upload"></i>':''}</div>`;
+}
+function renderPictures(){
+  renderTop();
+  const groups=[...new Set(items.map(i=>i.day))];
+  $('#picsBody').innerHTML=chipHtml()+groups.map(d=>`<h2 class="day">${d}</h2><div class="grid">${items.filter(i=>i.day===d).map(thumb).join('')}</div>`).join('')+
+    (items.length?'':'<p style="text-align:center;color:var(--dim);margin-top:60px">No pictures</p>');
+  renderSelbar();
+}
+function renderSelbar(){
+  const sb=$('#selbar'),n=state.sel.size;
+  sb.classList.toggle('on',state.selecting);
+  $('#nav').style.display=state.selecting?'none':'';
+  sb.innerHTML=`<button data-act="toast" data-msg="Share (not in mockup)" ${n?'':'disabled'}>${I('share')}Share</button><button data-act="moveSel" ${n?'':'disabled'}>${I('move')}Move</button><button data-act="delSel" ${n?'':'disabled'}>${I('del')}Delete</button>`;
+}
+
+/* ================= albums / collections / menu ================= */
+function renderAlbums(){
+  const arr=FOLDERS.map(f=>({f,list:items.filter(i=>i.folder===f)})).filter(a=>a.list.length);
+  $('#albumsBody').innerHTML=`<div class="albums">${arr.map(a=>`<div class="album" data-act="openFolder" data-f="${a.f}"><div class="cover" style="background-image:${art(a.list[0])}"><span class="cl">${I('cloudDone',16)}</span></div><div class="nm">${a.f}</div><div class="ct">${a.list.length}</div></div>`).join('')}</div>`;
+}
+function renderColl(){
+  const fav=items.filter(i=>i.fav).length,vid=items.filter(i=>i.kind==='video').length;
+  const c=(ic,t,s,act,x='')=>`<button class="card" data-act="${act}" ${x}><span class="ic">${I(ic,26)}</span><span><div class="t">${t}</div><div class="s">${s}</div></span></button>`;
+  $('#collBody').innerHTML=`<div class="cards">
+   ${c('heart','Favorites',fav+' items','toast','data-msg="Favorites (not in mockup)"')}
+   ${c('play','Videos',vid+' items','toast','data-msg="Videos (not in mockup)"')}
+   ${c('clock','Sync queue',state.queued+' changes waiting for the NAS','openOv','data-ov="queue"')}
+   ${c('del','Recycle bin',trash.length+' items · kept in .trash/ on NAS','openOv','data-ov="trash"')}
+  </div>`;
+}
+function renderMenu(){
+  const ok={synced:['cloudDone','Connected to NAS','var(--ok)'],syncing:['sync','Syncing…','var(--accent)'],offline:['cloudOff','NAS unreachable','var(--warn)'],error:['warn','Sync error','var(--err)']}[state.sync];
+  const row=(ic,t,s,act,x='')=>`<button class="row" data-act="${act}" ${x}><span style="color:var(--dim)">${I(ic,24)}</span><span class="grow"><div class="t">${t}</div>${s?`<div class="s">${s}</div>`:''}</span></button>`;
+  $('#menuBody').innerHTML=`<div class="status-card" style="color:${ok[2]}"><span>${I(ok[0],32)}</span><span style="color:#fff"><div style="font-weight:600">${ok[1]}</div><div style="font-size:13px;color:var(--dim)">https://192.168.1.50:5006/Photos/</div></span></div>
+  <div class="rows">${row('del','Recycle bin',trash.length+' items','openOv','data-ov="trash"')}${row('clock','Sync queue',state.queued+' pending','openOv','data-ov="queue"')}${row('list','Sync log','Read-only, for debugging','openOv','data-ov="log"')}${row('gear','Settings','NAS connection, permissions','openOv','data-ov="settings"')}${row('info','About Gallery','Local-first, NAS-backed','toast','data-msg="Gallery v0.1 mockup"')}</div>`;
+}
+function renderNav(){
+  const t=[['pictures','Pictures'],['albums','Albums'],['coll','Collections'],['menu','Menu']];
+  const key={pictures:'pictures',albums:'albums',collections:'coll',menu:'menu'};
+  $('#nav').innerHTML=t.map(([k,l])=>{const tab=Object.keys(key).find(x=>key[x]===k);return `<button class="it ${state.tab===tab?'active':''}" data-act="tab" data-tab="${tab}">${I(k)}<span>${l}</span>${k==='menu'&&state.queued?'<i class="dot"></i>':(k==='menu'?'<i class="dot"></i>':'')}</button>`}).join('');
+}
+function setTab(t){
+  state.tab=t;exitSel(true);
+  $$('.page').forEach(p=>p.classList.toggle('on',p.id==='pg-'+t));
+  if(t==='albums')renderAlbums();if(t==='collections')renderColl();if(t==='menu')renderMenu();
+  renderNav();
+}
+
+/* ================= overlays ================= */
+function head(title){return `<div class="ohead"><button class="ib" data-act="closeOv">${I('back',26)}</button><span class="ttl">${title}</span></div>`}
+function openOv(name){
+  const el=$('#ov-'+name);
+  if(name==='settings')renderSettings();
+  if(name==='log')renderLog();
+  if(name==='trash')renderTrash();
+  if(name==='queue')renderQueue();
+  el.classList.add('on');
+}
+function closeOv(){$$('.overlay.on').forEach(o=>o.classList.remove('on'));if(state.tab==='menu')renderMenu();if(state.tab==='collections')renderColl()}
+function renderSettings(){
+  const sw=(k)=>`<span class="sw ${state[k]?'on':''}" data-act="toggle" data-k="${k}"></span>`;
+  $('#ov-settings').innerHTML=head('Settings')+`<div class="obody">
+   <div class="sec">NAS connection (WebDAV)</div>
+   <div class="field"><label>Server URL</label><input id="nasUrl" value="https://192.168.1.50:5006/Photos/"></div>
+   <div class="field"><label>Username</label><input value="eric"></div>
+   <div class="field"><label>Password (stored in Android Keystore)</label><input type="password" value="hunter2hunter2"></div>
+   <div class="field" style="display:flex;align-items:center;gap:12px"><button class="btn-main" data-act="testConn" id="testBtn">Test connection</button><span id="testRes" style="font-size:14px"></span></div>
+   <div class="sec">Sync</div>
+   <div class="rows">
+    <div class="row"><span class="grow"><div class="t">Sync when app opens</div><div class="s">Two-way delta sync on launch</div></span>${sw('onOpen')}</div>
+    <div class="row"><span class="grow"><div class="t">Large transfers on unmetered Wi-Fi only</div><div class="s">WorkManager, background</div></span>${sw('unmetered')}</div>
+   </div>
+   <div class="sec">Permissions</div>
+   <div class="rows">
+    <div class="row"><span class="grow"><div class="t">Photos and videos</div></span><span class="tag ok">Granted</span></div>
+    <div class="row"><span class="grow"><div class="t">Photo location</div><div class="s">ACCESS_MEDIA_LOCATION</div></span><span class="tag ok">Granted</span></div>
+    <div class="row"><span class="grow"><div class="t">All files access</div><div class="s">${state.allFiles?'Deletes and moves from the NAS apply silently':'Each delete asks for confirmation (system dialog)'}</div></span>${sw('allFiles')}</div>
+   </div>
+   <div class="sec">Safety</div>
+   <div class="rows"><div class="row"><span class="grow"><div class="t">Delete safety fuse</div><div class="s">Pause if a sync would delete more than 10 files or 10% of the library</div></span><span class="tag ok">On</span></div></div>
+  </div>`;
+}
+function renderLog(){
+  $('#ov-log').innerHTML=head('Sync log')+`<div class="obody"><div class="log">${state.log.map(e=>`<div class="${e.level}"><span class="t">${e.t}</span> ${e.level} ${e.msg}</div>`).join('')}</div></div>`;
+}
+function renderTrash(){
+  $('#ov-trash').innerHTML=head('Recycle bin')+`<div class="obody"><p style="margin:0 18px 14px;color:var(--dim);font-size:14px">Deleted items are tombstoned locally and moved to <b>.trash/</b> on the NAS (never hard-deleted).</p>${trash.length?`<div class="grid">${trash.map(it=>`<div class="thumb" style="background-image:${art(it)};opacity:.7"></div>`).join('')}</div>`:'<p style="text-align:center;color:var(--dim);margin-top:50px">Recycle bin is empty</p>'}</div>`;
+}
+function renderQueue(){
+  const rows=state.queued?`<div class="rows"><div class="row"><span class="grow"><div class="t">${state.queued} change${state.queued>1?'s':''} pending</div><div class="s">PENDING_DELETE / PENDING_MOVE. Flushed when the NAS is reachable.</div></span></div></div>`:'<p style="text-align:center;color:var(--dim);margin-top:50px">Nothing queued. Everything is in sync.</p>';
+  $('#ov-queue').innerHTML=head('Sync queue')+`<div class="obody">${rows}</div>`;
+}
+function openFolder(f){
+  const list=items.filter(i=>i.folder===f);
+  $('#ov-folder').innerHTML=head(f)+`<div class="obody"><div class="grid">${list.map(thumb).join('')}</div></div>`;
+  $('#ov-folder').classList.add('on');
+}
+
+/* ================= sync ================= */
+let syncTimer=null;
+function setSync(s){state.sync=s;$('#syncSel').value=s;refreshSync()}
+function refreshSync(){
+  renderTop();
+  const c=$('#picsBody .chip');if(c)c.outerHTML=chipHtml();
+  if(state.tab==='menu')renderMenu();
+  if($('#ov-queue').classList.contains('on'))renderQueue();
+}
+function startSync(trigger='manual'){
+  clearInterval(syncTimer);
+  if(state.sync==='offline'){logAdd('WARN','NAS unreachable (3 s timeout). Pending changes preserved.');toast('NAS unreachable. Changes stay queued.');refreshSync();return}
+  if(state.sync==='error'){state.sync='synced'}
+  logAdd('INFO',`Sync started (trigger: ${trigger})`);
+  state.syncN=0;setSync('syncing');
+  syncTimer=setInterval(()=>{
+    state.syncN+=4;
+    if(state.syncN>=state.syncTotal){
+      clearInterval(syncTimer);state.syncN=state.syncTotal;
+      if(state.queued){logAdd('INFO',`Flushed ${state.queued} queued change(s) (soft-delete to .trash/)`);state.queued=0;items.forEach(i=>i.pending=false)}
+      const d=new Date();state.last=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+      logAdd('INFO','Manifest committed. Sync finished, 0 errors');
+      setSync('synced');renderPictures();
+    }else{
+      const c=$('#picsBody .chip');if(c)c.outerHTML=chipHtml();
+    }
+  },160);
+}
+function syncSheet(){
+  const s=state.sync;
+  const t={synced:['Up to date','Last synced '+state.last],syncing:['Syncing','Item '+state.syncN+' of '+state.syncTotal],offline:['NAS offline','Not on home network. Local library is fully available.'],error:['Sync failed','401 Unauthorized: check username/password in Settings']}[s];
+  sheet(`<h3>NAS sync</h3>
+   <div class="status-card" style="margin:0 0 14px;background:#2a2a2d"><span style="color:${s==='synced'?'var(--ok)':s==='offline'?'var(--warn)':s==='error'?'var(--err)':'var(--accent)'}">${cloudIcon()}</span><span><div style="font-weight:600">${t[0]}</div><div style="font-size:13px;color:var(--dim)">${t[1]}</div></span></div>
+   <div class="kv"><span>Server</span><span>192.168.1.50:5006/Photos/</span><span>Library</span><span>${items.length} items on device</span><span>Queued</span><span>${state.queued} change(s)</span></div>
+   <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap"><button class="btn-main" data-act="syncNow">Sync now</button><button class="btn-sec" data-act="openOvClose" data-ov="log">Sync log</button><button class="btn-sec" data-act="openOvClose" data-ov="settings">Settings</button></div>`);
+}
+
+/* ================= selection / delete / move ================= */
+function enterSel(id){state.selecting=true;state.sel=new Set(id?[id]:[]);renderPictures()}
+function exitSel(silent){state.selecting=false;state.sel.clear();if(!silent)renderPictures();else{$('#nav').style.display='';$('#selbar').classList.remove('on')}}
+function delConfirm(ids,fromViewer){
+  if(ids.length>10||ids.length>items.length*0.1&&ids.length>3&&false){return fuseDialog(ids,'local')}
+  const n=ids.length;
+  dialog(`<h3>Delete ${n} item${n>1?'s':''}?</h3><p>${n>1?'They':'It'} will be moved to the Recycle bin. On the NAS the file${n>1?'s are':' is'} soft-deleted to <b>.trash/</b> on the next sync${state.sync==='offline'?' (queued while offline)':''}.</p><div class="bt"><button data-act="closeLayer">Cancel</button><button class="danger" data-act="doDelete" data-ids="${ids.join(',')}" data-v="${fromViewer?1:0}">Delete</button></div>`);
+}
+function fuseDialog(ids,src){
+  const n=ids.length;
+  dialog(`<div class="fuse">${I('warn',36)}</div><h3>Safety fuse tripped</h3><p>${src==='remote'?`The NAS wants to delete <b>${n} files</b> from this device.`:`You are about to delete <b>${n} files</b>.`} That is more than 10 files or 10% of your library, so nothing has been deleted. Review before continuing.</p><div class="bt"><button data-act="closeLayer">Cancel</button><button data-act="${src==='remote'?'reviewFuse':'closeLayer'}">Review</button><button class="danger" data-act="doDelete" data-ids="${ids.join(',')}" data-v="0">Delete ${n}</button></div>`);
+}
+function doDelete(ids,fromViewer){
+  const set=new Set(ids.map(Number));
+  const gone=items.filter(i=>set.has(i.id));
+  trash.push(...gone);items=items.filter(i=>!set.has(i.id));
+  state.queued+=state.sync==='offline'?gone.length:0;
+  if(state.sync!=='offline'){logAdd('INFO',`PENDING_DELETE ${gone.length} item(s); MOVE to .trash/ on next sync`);state.queued+=gone.length}
+  else logAdd('WARN',`Offline: queued ${gone.length} delete(s) (tombstoned locally)`);
+  closeLayer();exitSel(true);
+  if(fromViewer){
+    if(!items.length)closeViewer();else{state.vi=Math.min(state.vi,items.length-1);renderViewer()}
+  }
+  renderPictures();renderNav();
+  toast(`${gone.length} moved to Recycle bin${state.sync==='offline'?' · queued for sync':''}`);
+}
+function folderSheet(ids){
+  const names=FOLDERS;
+  sheet(`<h3>Move ${ids.length} item${ids.length>1?'s':''} to…</h3><div class="flist">${names.map(f=>`<button data-act="doMove" data-f="${f}" data-ids="${ids.join(',')}">${I('folder',24)}<span>${f}</span><span class="c">${items.filter(i=>i.folder===f).length}</span></button>`).join('')}<button data-act="toast" data-msg="New folder (not in mockup)">${I('folder',24)}<span style="color:var(--accent)">+ New folder</span></button></div><p style="font-size:12px;color:var(--dim);margin:10px 6px 0">Moving updates the path only. The NAS gets a MOVE, with no re-upload.</p>`);
+}
+function doMove(ids,f){
+  const set=new Set(ids.map(Number));let n=0;
+  items.forEach(i=>{if(set.has(i.id)){i.folder=f;i.pending=true;n++}});
+  state.queued+=n;logAdd('INFO',`PENDING_MOVE ${n} item(s) → ${f}/`);
+  closeLayer();exitSel(true);renderPictures();renderNav();if(state.vi>=0)renderViewer();
+  toast(`Moved ${n} to ${f} · queued for sync`);
+}
+
+/* ================= viewer ================= */
+let vTimer=null;
+function openViewer(id){
+  state.vi=items.findIndex(i=>i.id==id);state.chrome=true;state.fit=false;state.vt=0;state.playing=true;
+  $('#viewer').classList.add('on');renderViewer();
+}
+function closeViewer(){state.vi=-1;clearInterval(vTimer);$('#viewer').classList.remove('on');$('#viewer').innerHTML=''}
+function renderViewer(){
+  const it=items[state.vi];if(!it)return;
+  clearInterval(vTimer);
+  const vid=it.kind==='video';
+  if(vid&&state.playing)vTimer=setInterval(()=>{state.vt=(state.vt+1)%(it.dur+1);const el=$('#vtime');if(el)el.textContent=dur2(state.vt)+' / '+dur2(it.dur)},1000);
+  const tablet=$('#dev').dataset.device==='tablet';
+  $('#viewer').innerHTML=`
+   <div class="vstage" id="vstage">${it.src?`<img class="vreal" draggable="false" alt="" src="${encodeURI(it.src).replace(/'/g,'%27')}">`:`<div class="vimg ${state.fit?'contain':''}" style="background-image:${art(it)};aspect-ratio:${it.ratio}"></div>`}</div>
+   <div class="vchrome ${state.chrome?'':'hide'}">
+    <button class="vback" data-act="closeViewer">${I('back',30)}</button>
+    <div class="vtr">${vid?`<button data-act="toast" data-msg="Video options (not in mockup)">${I('sync',28)}</button>`:''}<button data-act="vMenu">${I('more',28)}</button></div>
+    <div class="vcount">${state.vi+1} / ${items.length}</div><button class="vnav l" data-act="vPrev">${I('back',24)}</button><button class="vnav r" data-act="vNext" style="transform:scaleX(-1)">${I('back',24)}</button>
+    ${vid?`<div class="vctl"><button class="round" data-act="vFit">${I('fit',26)}</button><div class="play"><button data-act="vPlay">${I(state.playing?'pause':'play',26)}</button><span id="vtime">${dur2(state.vt)} / ${dur2(it.dur)}</span></div><button class="round" data-act="vMute">${I(state.muted?'mute':'vol',26)}</button></div>`:''}
+    <div class="film" id="film">${items.map((x,i)=>`<div class="f ${i===state.vi?'cur':''}" data-act="vGo" data-i="${i}" style="background-image:${art(x)}"></div>`).join('')}</div>
+    <div class="vact"><button data-act="vFav">${I(it.fav?'heartF':'heart',28,it.fav?'style="color:#ff5d7a"':'')}</button><button data-act="toast" data-msg="Edit (not in mockup)">${I('edit',28)}</button><button data-act="toast" data-msg="Suggestions (not in mockup)">${I('spark',28)}</button><button data-act="toast" data-msg="Share (not in mockup)">${I('share',28)}</button><button data-act="vDel">${I('del',28)}</button></div>
+   </div>`;
+  const cur=$('#film .cur');if(cur)$('#film').scrollLeft=cur.offsetLeft-$('#film').clientWidth/2+cur.offsetWidth/2;
+}
+function vGo(i){if(i<0||i>=items.length)return;state.vi=i;state.vt=0;state.playing=true;renderViewer()}
+
+/* ================= onboarding ================= */
+function renderOnb(){
+  const p=state.perm,row=(k,ic,t,s)=>`<div class="perm"><span class="ic">${I(ic,26)}</span><span class="grow"><div class="t">${t}</div><div class="s">${s}</div></span>${p[k]?'<span class="tag ok">Allowed</span>':`<button class="btn-main" style="padding:9px 16px" data-act="grant" data-k="${k}">Allow</button>`}</div>`;
+  $('#onb').innerHTML=`<h1>Welcome to Gallery</h1><p class="lead">Your photos stay on this device. When you're home, they sync with your NAS and your other devices.</p>
+   ${row('media','pictures','Photos and videos','Needed to show and organise your library.')}
+   ${row('loc','info','Photo location','Keeps GPS info when files are synced.')}
+   ${row('all','lock','All files access','Lets deletes and moves from your NAS apply silently. Optional; you can grant it later in Settings.')}
+   <div class="go"><button class="btn-main" data-act="onbDone" ${p.media?'':'disabled'}>Continue</button><button class="btn-txt" style="width:100%;margin-top:8px" data-act="onbSkip">Skip (mockup only), go to the gallery</button></div>`;
+}
+function showOnb(){state.perm={media:false,loc:false,all:false};renderOnb();$('#onb').classList.add('on')}
+
+/* ================= actions ================= */
+const A={
+ tab:d=>setTab(d.tab), toast:d=>toast(d.msg), closeLayer:()=>closeLayer(),
+ openOv:d=>openOv(d.ov), openOvClose:d=>{closeLayer();openOv(d.ov)}, closeOv:()=>closeOv(),
+ syncSheet:()=>syncSheet(), syncNow:()=>{closeLayer();startSync('manual')},
+ picMenu:()=>openLayer(`<div class="scrim" data-act="closeLayer"></div><div class="popmenu"><button data-act="menuSelect">Select</button><button data-act="syncNow">Sync now</button><button data-act="openOvClose" data-ov="settings">Settings</button></div>`),
+ menuSelect:()=>{closeLayer();enterSel()}, exitSel:()=>exitSel(), selAll:()=>{state.sel=state.sel.size===items.length?new Set():new Set(items.map(i=>i.id));renderPictures()},
+ delSel:()=>delConfirm([...state.sel]), moveSel:()=>folderSheet([...state.sel]),
+ doDelete:d=>doDelete(d.ids.split(','),d.v==='1'), doMove:d=>doMove(d.ids.split(','),d.f),
+ reviewFuse:()=>{closeLayer();enterSel();state.sel=new Set(items.slice(0,14).map(i=>i.id));renderPictures()},
+ openFolder:d=>openFolder(d.f),
+ toggle:d=>{state[d.k]=!state[d.k];renderSettings()},
+ testConn:()=>{const b=$('#testBtn'),r=$('#testRes');b.disabled=true;r.style.color='var(--dim)';r.textContent='Testing…';
+   setTimeout(()=>{b.disabled=false;if(state.sync==='offline'){r.style.color='var(--warn)';r.textContent='Unreachable (3 s timeout)';logAdd('WARN','Test connection: timeout')}
+   else if(state.sync==='error'){r.style.color='var(--err)';r.textContent='401 Unauthorized';logAdd('ERROR','Test connection: 401')}
+   else{r.style.color='var(--ok)';r.textContent='✓ Connected · WebDAV OK · 212 ms';logAdd('INFO','Test connection OK')}},900)},
+ closeViewer:()=>closeViewer(), vPrev:()=>vGo(state.vi-1), vNext:()=>vGo(state.vi+1), vGo:d=>vGo(+d.i),
+ vPlay:()=>{state.playing=!state.playing;renderViewer()}, vMute:()=>{state.muted=!state.muted;renderViewer()}, vFit:()=>{state.fit=!state.fit;renderViewer()},
+ vFav:()=>{const it=items[state.vi];it.fav=!it.fav;renderViewer()},
+ vDel:()=>delConfirm([items[state.vi].id],true),
+ vMenu:()=>openLayer(`<div class="scrim" data-act="closeLayer"></div><div class="popmenu"><button data-act="vDetails">Details</button><button data-act="vMove">Move to folder</button><button data-act="toast" data-msg="Set as wallpaper (not in mockup)">Set as wallpaper</button></div>`),
+ vMove:()=>{closeLayer();folderSheet([items[state.vi].id])},
+ vDetails:()=>{const it=items[state.vi];const h=(it.id*2654435761>>>0).toString(16).padStart(8,'0').repeat(8);
+   sheet(`<h3>Details</h3><div class="kv"><span>Name</span><span>${it.name||('IMG_2024'+String(it.id).padStart(4,'0')+'.jpg')}</span><span>Folder</span><span>Pictures/${it.folder}/</span><span>Taken</span><span>${it.taken||it.day}</span><span>Type</span><span>${it.kind==='video'?'video/mp4 · '+dur(it.dur):(it.w?it.w+' × '+it.h+' px · '+fmtB(it.bytes):'image/jpeg')}</span><span>Hash</span><span style="font:12px monospace">${h.slice(0,32)}…</span><span>NAS state</span><span>${it.pending?'PENDING (queued)':'SYNCED'}</span></div>`)},
+ grant:d=>{state.perm[d.k]=true;renderOnb()},
+ onbSkip:()=>{state.perm={media:true,loc:true,all:true};A.onbDone()},
+ onbDone:()=>{$('#onb').classList.remove('on');toast('Tap a picture to open it, then use ◀ ▶ to move between images');try{localStorage.setItem('gm_onb','1')}catch(e){};if(state.onOpen)startSync('app open')}
+};
+document.addEventListener('click',e=>{
+  if(lp.fired){lp.fired=false;return}
+  const th=e.target.closest('.thumb[data-id]');
+  if(th&&!e.target.closest('[data-act]')){
+    const id=+th.dataset.id;
+    if(state.selecting&&th.closest('#picsBody')){state.sel.has(id)?state.sel.delete(id):state.sel.add(id);renderPictures()}
+    else openViewer(id);
+    return;
+  }
+  const a=e.target.closest('[data-act]');
+  if(a&&A[a.dataset.act])A[a.dataset.act](a.dataset);
+});
+
+/* long-press to select */
+const lp={t:null,fired:false};
+document.addEventListener('pointerdown',e=>{
+  const th=e.target.closest('#picsBody .thumb[data-id]');if(!th||state.selecting)return;
+  lp.t=setTimeout(()=>{lp.fired=true;enterSel(+th.dataset.id)},450);
+});
+['pointerup','pointercancel','pointermove'].forEach(ev=>document.addEventListener(ev,e=>{if(ev==='pointermove'&&Math.abs(e.movementY)<2)return;clearTimeout(lp.t)}));
+
+/* pull to refresh (mouse drag at top of grid) */
+(()=>{const sc=$('#scrollPics'),ptr=$('#ptr');let y0=null,d=0;
+ sc.addEventListener('pointerdown',e=>{if(sc.scrollTop===0&&e.pointerType==='mouse'&&!e.target.closest('.thumb'))y0=e.clientY});
+ sc.addEventListener('pointermove',e=>{if(y0===null)return;d=Math.max(0,e.clientY-y0);ptr.style.height=Math.min(d,90)+'px';ptr.textContent=d>70?'Release to sync':'Pull to sync'});
+ const end=()=>{if(y0===null)return;y0=null;ptr.style.height='0';if(d>70)startSync('pull-to-refresh');d=0};
+ sc.addEventListener('pointerup',end);sc.addEventListener('pointerleave',end);})();
+
+/* viewer: double-click zooms real images */
+$('#viewer').addEventListener('dblclick',e=>{const im=$('#vstage .vreal');if(!im||!e.target.closest('#vstage'))return;
+  const z=im.dataset.z==='1';im.dataset.z=z?'0':'1';im.style.transform=z?'':'scale(2.4)'});
+/* viewer: tap toggles chrome, drag swipes, keys */
+(()=>{let x0=null,moved=false;const v=$('#viewer');
+ v.addEventListener('pointerdown',e=>{if(e.target.closest('#vstage')){x0=e.clientX;moved=false}});
+ v.addEventListener('pointermove',e=>{if(x0!==null&&Math.abs(e.clientX-x0)>8)moved=true});
+ v.addEventListener('pointerup',e=>{if(x0===null)return;const dx=e.clientX-x0;x0=null;
+   if(Math.abs(dx)>60){vGo(state.vi+(dx<0?1:-1))}else if(!moved){state.chrome=!state.chrome;renderViewer()}});
+ document.addEventListener('keydown',e=>{if(state.vi<0)return;if(e.key==='ArrowRight')vGo(state.vi+1);if(e.key==='ArrowLeft')vGo(state.vi-1);if(e.key==='Escape')closeViewer()})})();
+
+/* ================= mock controls ================= */
+$('#devSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  $$('#devSeg button').forEach(x=>x.classList.toggle('on',x===b));$('#dev').dataset.device=b.dataset.dev;fit();if(state.vi>=0)renderViewer()});
+$('#syncSel').addEventListener('change',e=>{
+  const v=e.target.value;clearInterval(syncTimer);
+  if(v==='syncing'){state.syncN=12;setSync('syncing');syncTimer=setInterval(()=>{state.syncN=Math.min(state.syncTotal-1,state.syncN+1);const c=$('#picsBody .chip');if(c)c.outerHTML=chipHtml()},900)}
+  else setSync(v);
+  if(v==='error')logAdd('ERROR','PROPFIND https://192.168.1.50:5006/Photos/ → 401 Unauthorized');
+  if(v==='offline')logAdd('WARN','NAS unreachable (3 s timeout). Entering offline mode');
+});
+$('#btnPtr').onclick=()=>{setTab('pictures');startSync('pull-to-refresh')};
+$('#btnFuse').onclick=()=>{setTab('pictures');fuseDialog(items.slice(0,14).map(i=>i.id),'remote')};
+$('#btnOnb').onclick=showOnb;
+$('#btnReset').onclick=()=>{try{localStorage.removeItem('gm_onb')}catch(e){};init()};
+
+/* ================= fit & init ================= */
+function fit(){
+  const d=$('#dev'),w=d.offsetWidth,h=d.offsetHeight,wrap=document.querySelector('.stagewrap');
+  const s=Math.min(1,(wrap.clientHeight-24)/(h+16),(innerWidth-24)/(w+16));
+  d.style.transform=`scale(${s})`;d.style.marginBottom=`${-(h*(1-s))}px`;d.style.marginTop='12px';
+}
+addEventListener('resize',fit);
+function init(){
+  seed();seedLog();clearInterval(syncTimer);closeLayer();closeViewer();closeOv();
+  Object.assign(state,{tab:'pictures',sync:'synced',queued:0,selecting:false,last:'7:14 PM'});state.sel=new Set();
+  $('#syncSel').value='synced';$$('.overlay').forEach(o=>o.classList.remove('on'));
+  setTab('pictures');renderPictures();renderNav();fit();
+  const ss=$('#srcStatus');
+  if(REAL){ss.style.color='#4cd98a';ss.textContent='✔ Showing YOUR '+items.length+' images from mockup/images/ (page: '+location.href.split('?')[0]+')'}
+  else{ss.style.color='#ff5d5d';ss.textContent='✖ images.js NOT loaded, so these are generated placeholders, not your files. Page: '+location.href.split('?')[0]}
+  let seen=/noonb/.test(location.search);try{seen=seen||localStorage.getItem('gm_onb')==='1'}catch(e){}
+  if(!seen)showOnb();else $('#onb').classList.remove('on');
+  setTimeout(()=>{if(!$('#onb').classList.contains('on'))toast('Tap a picture to open it, then use ◀ ▶ to move between images')},700);
+}
+init();
+if(/dev=tablet/.test(location.search))document.querySelector('#devSeg [data-dev=tablet]').click();
+</script>
+</body>
+</html>
