@@ -1,0 +1,62 @@
+package com.localgallery.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
+import com.localgallery.ui.theme.GalleryColors
+
+/**
+ * Placeholder Menu tab. The NAS settings, sync log and recycle bin land in later milestones; for now it
+ * only reports (and lets the user change) All Files Access, which Milestone 3+ needs for silent deletes.
+ */
+@Composable
+fun MenuScreen(
+    allFilesApplicable: Boolean,
+    allFilesGranted: Boolean,
+    onOpenAllFilesSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxSize().background(Color.Black).statusBarsPadding().padding(start = 16.dp, top = 20.dp, end = 16.dp)) {
+        Text("Menu", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 2.dp, bottom = 16.dp))
+        if (allFilesApplicable) {
+            Surface(shape = RoundedCornerShape(22.dp), color = GalleryColors.Card, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(start = 18.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("All files access", fontSize = 16.sp)
+                        Text(
+                            if (allFilesGranted) "Granted" else "Not granted. Deletes will ask for confirmation.",
+                            fontSize = 13.sp,
+                            color = if (allFilesGranted) GalleryColors.Ok else GalleryColors.Warn,
+                        )
+                    }
+                    TextButton(onClick = onOpenAllFilesSettings) { Text(if (allFilesGranted) "Manage" else "Grant") }
+                }
+            }
+        }
+        Text(
+            "NAS settings, sync log and recycle bin arrive in later milestones.",
+            color = GalleryColors.Dim,
+            modifier = Modifier.padding(top = 16.dp, start = 2.dp),
+        )
+    }
+}
