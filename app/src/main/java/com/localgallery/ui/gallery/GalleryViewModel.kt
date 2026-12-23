@@ -43,6 +43,8 @@ data class GalleryUiState(
     val message: String? = null,
     /** True when the user shared only selected photos, so the grid is a partial view of the library. */
     val limitedAccess: Boolean = false,
+    /** Set while the NAS is out of space, so the grid can show a banner that stays until a sync succeeds. */
+    val storageWarning: String? = null,
 ) {
     /** Items currently shown, in display order. The viewer pages through exactly this list. */
     val visibleItems: List<MediaItem> by lazy(LazyThreadSafetyMode.NONE) { sections.flatMap { it.items } }
@@ -153,7 +155,7 @@ class GalleryViewModel(
         Status(sel, picked, ref, done, msg, limitedAccess = access == MediaAccess.LIMITED)
     }
 
-    val uiState: StateFlow<GalleryUiState> = combine(browse, status) { b, s ->
+    val uiState: StateFlow<GalleryUiState> = combine(browse, status, sync.state) { b, s, syncState ->
         GalleryUiState(
             sections = b.sections,
             folders = b.folders,
@@ -165,6 +167,7 @@ class GalleryViewModel(
             loaded = s.loaded,
             message = s.message,
             limitedAccess = s.limitedAccess,
+            storageWarning = (syncState as? SyncState.NasFull)?.let(::nasFullText),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GalleryUiState())
 
@@ -303,6 +306,7 @@ class GalleryViewModel(
             SyncState.Offline -> "$summary It will sync when your NAS is reachable."
             is SyncState.Paused -> "$summary Sync paused; it will continue on Wi-Fi."
             is SyncState.Error -> "$summary Sync problem: ${state.message}"
+            is SyncState.NasFull -> "$summary ${nasFullText(state)}"
             else -> summary
         }
     }
@@ -380,6 +384,9 @@ class GalleryViewModel(
         selection.value = emptySet()
     }
 
+    private fun nasFullText(state: SyncState.NasFull) =
+        "Your NAS is full. ${state.remaining} photo(s) are not backed up yet. Free up space on the NAS, then pull to refresh."
+
     /** Text for a manual refresh; null when there is nothing worth saying. */
     private fun syncMessage(state: SyncState): String? = when (state) {
         SyncState.NoFoldersSelected -> "Choose which folders to sync in Menu > Folders to sync."
@@ -387,6 +394,7 @@ class GalleryViewModel(
             "Sync paused after ${state.done} of ${state.total}. It will continue when your phone is on Wi-Fi."
         SyncState.Offline -> "Your NAS isn't reachable right now. Changes will sync when you're back on your home network."
         is SyncState.Error -> "Sync problem: ${state.message}"
+        is SyncState.NasFull -> nasFullText(state)
         is SyncState.Completed ->
             state.summary.problems.firstOrNull()?.let { "${state.summary.problems.size} item(s) were skipped. First: $it" }
         else -> null

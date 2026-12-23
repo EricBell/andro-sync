@@ -146,6 +146,7 @@ class SyncController(
             SyncState.Paused(outcome.done, outcome.total)
         }
         is SyncOutcome.Failed -> SyncState.Error(outcome.message)
+        is SyncOutcome.NasFull -> SyncState.NasFull(outcome.uploaded, outcome.remaining)
         is SyncOutcome.Completed -> {
             nasRepository.recordSync(clock())
             if (outcome.needsSystemDelete.isNotEmpty()) offerSystemDelete(outcome.needsSystemDelete)

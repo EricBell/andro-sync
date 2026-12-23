@@ -199,6 +199,7 @@ class WebDavNasClient internal constructor(
     private fun statusError(code: Int): NasError = when (code) {
         401, 403 -> NasError.Unauthorized(code)
         404 -> NasError.NotFound
+        507 -> NasError.InsufficientStorage
         in 300..399 -> NasError.Other("The NAS redirected the request (HTTP $code). Check the address, including the folder name.", code)
         else -> NasError.Other("The NAS answered with an unexpected status (HTTP $code).", code)
     }

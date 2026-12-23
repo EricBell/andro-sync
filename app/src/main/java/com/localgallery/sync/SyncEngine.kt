@@ -281,6 +281,7 @@ class SyncEngine(
                 throw e
             } catch (e: NasStepFailure) {
                 if (e.error.isConnectivity()) return interrupted(run, done, actions.size)
+                if (e.error is NasError.InsufficientStorage) return nasFull(run, actions, done)
                 run.problem("${nameOf(action)}: ${e.message}")
                 if (connectionLost(nas)) return interrupted(run, done, actions.size)
             } catch (e: Exception) {
@@ -289,14 +290,30 @@ class SyncEngine(
             }
             done++
             if (run.pendingChanges >= COMMIT_EVERY) {
-                run.commit()?.let { return SyncOutcome.Failed(it) }
+                run.commit()?.let { return commitFailed(run, it, actions, done) }
             }
         }
-        run.commit()?.let { return SyncOutcome.Failed(it) }
+        run.commit()?.let { return commitFailed(run, it, actions, done) }
 
         val held = fuse.held.map { it.toPending() }
         log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
         return SyncOutcome.Completed(run.summary(), held, run.needsSystemDelete.toList())
+    }
+
+    /** Stops uploading: the NAS is full, so every further upload would fail the same way. Keeps what finished. */
+    private suspend fun nasFull(run: Run, actions: List<SyncAction>, done: Int): SyncOutcome {
+        val remaining = actions.drop(done).count { it is SyncAction.Upload }
+        log.error("The NAS is out of storage space after $done of ${actions.size} actions; $remaining uploads are waiting.")
+        run.commitQuietly()
+        return SyncOutcome.NasFull(run.summary().uploaded, remaining)
+    }
+
+    /** The index could not be written: say "NAS full" when that is why, otherwise report the failure as it is. */
+    private fun commitFailed(run: Run, message: String, actions: List<SyncAction>, done: Int): SyncOutcome {
+        if (!run.storageFull) return SyncOutcome.Failed(message)
+        val remaining = actions.drop(done).count { it is SyncAction.Upload }
+        log.error("The NAS is out of storage space; the sync index could not be saved. $message")
+        return SyncOutcome.NasFull(run.summary().uploaded, remaining)
     }
 
     /** Keeps what finished and reports the run as cut short, so it can be resumed rather than shown as a failure. */
@@ -416,6 +433,10 @@ class SyncEngine(
     private inner class Run(private val nas: NasClient, private var base: ManifestDto, private val check: CheckInfo = CheckInfo()) {
         private val changes = LinkedHashMap<String, ManifestItem>()
         val problems = ArrayList<String>()
+
+        /** True once a write to the NAS was refused for lack of space. */
+        var storageFull = false
+            private set
         val needsSystemDelete = ArrayList<SystemDeleteItem>()
         private var uploaded = 0
         private var downloaded = 0
@@ -635,7 +656,10 @@ class SyncEngine(
                 val bytes = ManifestCodec.encode(next)
                 nas.ensureDirectory(ManifestCodec.DIRECTORY)
                 when (val put = nas.putFile(ManifestCodec.PATH, NasUpload(bytes.size.toLong(), "application/json") { ByteArrayInputStream(bytes) }, overwrite = true)) {
-                    is NasResult.Failure -> return "Could not save the sync index to the NAS: ${put.error.userMessage()}"
+                    is NasResult.Failure -> {
+                        if (put.error is NasError.InsufficientStorage) storageFull = true
+                        return "Could not save the sync index to the NAS: ${put.error.userMessage()}"
+                    }
                     is NasResult.Success -> Unit
                 }
                 // Confirm our write survived (another device may have written at the same moment).

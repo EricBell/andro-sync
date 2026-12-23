@@ -104,6 +104,7 @@ fun GalleryScreen(
                 }
             }
             if (state.limitedAccess) LimitedAccessBanner(onAllowAll)
+            state.storageWarning?.let { StorageBanner(it) }
             state.message?.let { MessageBanner(it, onDismissMessage) }
 
             PullToRefreshBox(
@@ -315,6 +316,17 @@ private fun LimitedAccessBanner(onAllowAll: () -> Unit) {
             )
             TextButton(onClick = onAllowAll) { Text("Allow all") }
         }
+    }
+}
+
+@Composable
+private fun StorageBanner(text: String) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GalleryColors.CardHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Text(text, fontSize = 13.sp, color = GalleryColors.Warn, modifier = Modifier.padding(16.dp, 12.dp))
     }
 }
 

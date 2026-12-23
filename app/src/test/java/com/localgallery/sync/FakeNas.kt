@@ -28,6 +28,13 @@ class FakeNas : NasClient {
     /** Fail uploads of media (not the manifest) with this error. */
     var failMediaPutWith: NasError? = null
 
+    /** The NAS accepts this many media uploads, then answers "out of space" to the rest. Null means unlimited. */
+    var roomForMediaPuts: Int? = null
+    private var acceptedMediaPuts = 0
+
+    /** Refuse writes of the sync index as "out of space". */
+    var manifestFull = false
+
     /** Runs when [failMediaPutWith] makes an upload fail, e.g. to take the NAS offline at that moment. */
     var onMediaPutFailed: (() -> Unit)? = null
 
@@ -61,12 +68,14 @@ class FakeNas : NasClient {
         if (!reachable) return offline()
         val isManifest = relativePath == ManifestCodec.PATH
         if (!isManifest) failMediaPutWith?.let { onMediaPutFailed?.invoke(); return NasResult.Failure(it) }
+        if (!isManifest) roomForMediaPuts?.let { if (acceptedMediaPuts >= it) return NasResult.Failure(NasError.InsufficientStorage) }
+        if (isManifest && manifestFull) return NasResult.Failure(NasError.InsufficientStorage)
         if (isManifest) beforeManifestPut?.invoke()
         if (!isManifest) onMediaPut?.invoke()
         if (!overwrite && relativePath in files) return NasResult.Failure(NasError.Other("exists", 412))
         files[relativePath] = upload.open().use { it.readBytes() }
         puts += relativePath
-        if (!isManifest) countTransfer()
+        if (!isManifest) { acceptedMediaPuts++; countTransfer() }
         return NasResult.Success(Unit)
     }
 
