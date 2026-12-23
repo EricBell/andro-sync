@@ -61,8 +61,11 @@ interface NasClient {
     /** Creates [relativeDir] and any missing parents. Succeeds if it already exists. */
     suspend fun ensureDirectory(relativeDir: String): NasResult<Unit>
 
-    /** Uploads [upload] to [relativePath], creating missing parent folders. Asks the server not to overwrite. */
-    suspend fun putFile(relativePath: String, upload: NasUpload): NasResult<Unit>
+    /**
+     * Uploads [upload] to [relativePath], creating missing parent folders. By default asks the server not to
+     * overwrite an existing file (media is never replaced); only the sync manifest passes [overwrite] = true.
+     */
+    suspend fun putFile(relativePath: String, upload: NasUpload, overwrite: Boolean = false): NasResult<Unit>
 
     /** Streams the file into [sink] (not closed) and returns the number of bytes written. */
     suspend fun getFile(relativePath: String, sink: OutputStream): NasResult<Long>

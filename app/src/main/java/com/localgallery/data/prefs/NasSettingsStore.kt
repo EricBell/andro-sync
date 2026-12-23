@@ -48,6 +48,9 @@ class NasSettingsStore(
 
     suspend fun save(settings: NasSettings) {
         dataStore.edit { prefs ->
+            // A different NAS or user is a new sync target: forget the last sync so the first run against it is
+            // again copy-only (it never deletes).
+            if (prefs[URL] != settings.baseUrl || prefs[USER] != settings.username) prefs.remove(LAST_SYNC)
             prefs[URL] = settings.baseUrl
             prefs[USER] = settings.username
             if (settings.password.isEmpty()) prefs.remove(PASSWORD) else prefs[PASSWORD] = cipher.encrypt(settings.password)

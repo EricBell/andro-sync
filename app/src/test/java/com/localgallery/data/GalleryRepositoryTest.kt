@@ -1,5 +1,6 @@
 package com.localgallery.data
 
+import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaDao
 import com.localgallery.data.local.MediaEntity
 import com.localgallery.data.local.MediaStoreSource
@@ -8,7 +9,12 @@ import com.localgallery.data.local.ScannedMedia
 import com.localgallery.sync.ByteArraySource
 import com.localgallery.sync.Hasher
 import com.localgallery.sync.RandomAccessSource
+import android.content.IntentSender
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +41,7 @@ class FakeMediaDao : MediaDao {
     }
 
     override suspend fun getAllLinked() = table.value.values.filter { it.mediaStoreId != null }
+    override suspend fun getAll() = table.value.values.toList()
     override suspend fun get(hash: String) = table.value[hash]
     override suspend fun upsertAll(rows: List<MediaEntity>) {
         table.value = table.value + rows.associateBy { it.contentHash }
@@ -67,6 +74,19 @@ class FakeFile(
 class FakeMediaStoreSource : MediaStoreSource {
     val files = mutableListOf<FakeFile>()
     var opens = 0
+    private var nextId = 1_000L
+
+    // What sync did to the "phone", for assertions.
+    val created = mutableListOf<String>()
+    val moves = mutableListOf<String>()
+    val deleted = mutableListOf<String>()
+    var deleteResult: DeleteResult? = null
+    /** When set, new items are renamed like Android does on a name clash. */
+    var renameOnCreate = false
+    /** When set, createItem rejects the folder like Android does for disallowed roots. */
+    var rejectFolders = false
+    /** When set, downloaded bytes are corrupted after being written. */
+    var corruptOnCreate = false
 
     override suspend fun queryAll() = files.map { it.toScanned() }
     override fun uriFor(mediaStoreId: Long, isVideo: Boolean) = "content://fake/${if (isVideo) "v" else "i"}/$mediaStoreId"
@@ -78,6 +98,47 @@ class FakeMediaStoreSource : MediaStoreSource {
         if (!file.readable) throw IOException("permission denied")
         return ByteArraySource(file.content)
     }
+
+    override fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream {
+        val file = files.firstOrNull { it.id == mediaStoreId } ?: throw IOException("gone")
+        return ByteArrayInputStream(file.content)
+    }
+
+    override suspend fun createItem(
+        relativePath: String,
+        displayName: String,
+        mimeType: String,
+        isVideo: Boolean,
+        dateTakenMillis: Long,
+        write: suspend (OutputStream) -> Unit,
+    ): ScannedMedia {
+        require(!rejectFolders) { "folder not allowed" }
+        val out = ByteArrayOutputStream()
+        write(out)
+        val bytes = out.toByteArray().also { if (corruptOnCreate && it.isNotEmpty()) it[it.size / 2] = (it[it.size / 2] + 1).toByte() }
+        val name = if (renameOnCreate) "(1) $displayName" else displayName
+        val file = FakeFile(nextId++, name, relativePath, bytes, lastModified = 2_000L, isVideo = isVideo, taken = dateTakenMillis)
+        files += file
+        created += relativePath + name
+        return file.toScanned()
+    }
+
+    override suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String) {
+        val file = files.first { it.id == mediaStoreId }
+        moves += "${file.path}${file.name} -> $relativePath$displayName"
+        file.path = relativePath
+        file.name = displayName
+    }
+
+    override suspend fun delete(mediaStoreId: Long, isVideo: Boolean): DeleteResult {
+        deleteResult?.let { return it }
+        val file = files.firstOrNull { it.id == mediaStoreId } ?: return DeleteResult.AlreadyGone
+        files.remove(file)
+        deleted += file.path + file.name
+        return DeleteResult.Deleted
+    }
+
+    override fun deleteRequest(items: List<Pair<Long, Boolean>>): IntentSender? = null
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)

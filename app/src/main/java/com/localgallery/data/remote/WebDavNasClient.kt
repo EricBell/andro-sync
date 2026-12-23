@@ -55,7 +55,7 @@ class WebDavNasClient internal constructor(
         ensureDirs(segments)
     }
 
-    override suspend fun putFile(relativePath: String, upload: NasUpload): NasResult<Unit> = withContext(io) {
+    override suspend fun putFile(relativePath: String, upload: NasUpload, overwrite: Boolean): NasResult<Unit> = withContext(io) {
         val segments = fileSegments(relativePath) ?: return@withContext invalidPath(relativePath)
         val parent = segments.dropLast(1)
         if (parent.isNotEmpty()) {
@@ -71,7 +71,9 @@ class WebDavNasClient internal constructor(
             }
         }
         // If-None-Match: * asks the server to refuse the upload if the file already exists.
-        val request = Request.Builder().url(url).put(body).header("If-None-Match", "*").build()
+        val builder = Request.Builder().url(url).put(body)
+        if (!overwrite) builder.header("If-None-Match", "*")
+        val request = builder.build()
         execute(http, request) { r ->
             when (r.code) {
                 200, 201, 204 -> NasResult.Success(Unit)

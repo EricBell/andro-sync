@@ -28,7 +28,7 @@ private class RecordingClient(val result: NasResult<Unit>) : NasClient {
     var checks = 0
     override suspend fun checkConnection(): NasResult<Unit> { checks++; return result }
     override suspend fun ensureDirectory(relativeDir: String) = result
-    override suspend fun putFile(relativePath: String, upload: NasUpload) = result
+    override suspend fun putFile(relativePath: String, upload: NasUpload, overwrite: Boolean) = result
     override suspend fun getFile(relativePath: String, sink: OutputStream): NasResult<Long> = NasResult.Success(0)
     override suspend fun moveFile(from: String, to: String) = result
     override suspend fun trashFile(relativePath: String) = result

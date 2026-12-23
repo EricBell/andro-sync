@@ -191,6 +191,18 @@ class WebDavNasClientTest {
     }
 
     @Test
+    fun `overwrite true replaces the file and sends no If-None-Match`() = runBlocking {
+        server.start()
+        val c = client()
+        c.putFile("m.json", upload(byteArrayOf(1)))
+
+        val result = c.putFile("m.json", upload(byteArrayOf(2)), overwrite = true)
+
+        assertTrue(result is NasResult.Success)
+        assertArrayEquals(byteArrayOf(2), dav.files["/m.json"])
+    }
+
+    @Test
     fun `ensureDirectory treats an existing folder as success`() = runBlocking {
         server.start()
         dav.dirs += "/Albums/"

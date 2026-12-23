@@ -7,6 +7,9 @@ import com.localgallery.data.Album
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.MediaItem
 import com.localgallery.data.ScanResult
+import com.localgallery.sync.SyncController
+import com.localgallery.sync.SyncState
+import com.localgallery.sync.SystemDeleteRequest
 import com.localgallery.ui.onboarding.MediaAccess
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +46,17 @@ data class GalleryUiState(
     val visibleItems: List<MediaItem> by lazy(LazyThreadSafetyMode.NONE) { sections.flatMap { it.items } }
 }
 
-class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() {
+class GalleryViewModel(
+    private val repository: GalleryRepository,
+    private val sync: SyncController,
+) : ViewModel() {
+
+    /** NAS sync progress and results; the shell shows the delete confirmation from this. */
+    val syncState: StateFlow<SyncState> = sync.state
+
+    /** Android's own delete prompt, when deletes could not be done silently. */
+    val systemDelete: StateFlow<SystemDeleteRequest?> = sync.systemDelete
+
 
     private val selectedFolder = MutableStateFlow<String?>(null)
     private val selecting = MutableStateFlow(false)
@@ -124,6 +137,8 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
         if (!started) {
             started = true
             refresh()
+            // Opening the app syncs too. This can run before the screen's own start trigger knows the access level.
+            sync.requestSync(automatic = true)
             viewModelScope.launch {
                 repository.deviceChanges().debounce(CHANGE_DEBOUNCE_MS).collect { refresh() }
             }
@@ -132,7 +147,41 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
         }
     }
 
-    /** Pull-to-refresh. In Milestone 1 this re-reads the device only; NAS sync arrives in Milestone 3. */
+    /** Pull-to-refresh: re-read the device, then sync with the NAS (if one is set up) and report the result. */
+    fun pullToRefresh() {
+        if (refreshing.value) return
+        if (mediaAccess.value == MediaAccess.DENIED) return
+        viewModelScope.launch {
+            refreshing.value = true
+            try {
+                val scanMessage = summarize(repository.refresh(fullAccess = mediaAccess.value == MediaAccess.FULL))
+                message.value = syncMessage(sync.sync(automatic = false)) ?: scanMessage
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = "Couldn't refresh: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                refreshing.value = false
+                firstScanDone.value = true
+            }
+        }
+    }
+
+    /** The app came to the foreground: sync quietly in the background (skipped if one just finished). */
+    fun onAppStart() {
+        if (mediaAccess.value == MediaAccess.DENIED) return
+        sync.requestSync(automatic = true)
+    }
+
+    fun onAppStop() = sync.onAppBackgrounded()
+
+    fun confirmHeldDeletes() = sync.confirmDeletes()
+
+    fun dismissHeldDeletes() = sync.dismissDeleteConfirmation()
+
+    fun onSystemDeleteResult(approved: Boolean) = sync.onSystemDeleteResult(approved)
+
+    /** Re-reads the device only (used for device-change notifications and when access changes). */
     fun refresh() {
         if (refreshing.value) return
         if (mediaAccess.value == MediaAccess.DENIED) return
@@ -189,6 +238,15 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
         selection.value = emptySet()
     }
 
+    /** Text for a manual refresh; null when there is nothing worth saying. */
+    private fun syncMessage(state: SyncState): String? = when (state) {
+        SyncState.Offline -> "Your NAS isn't reachable right now. Changes will sync when you're back on your home network."
+        is SyncState.Error -> "Sync problem: ${state.message}"
+        is SyncState.Completed ->
+            state.summary.problems.firstOrNull()?.let { "${state.summary.problems.size} item(s) were skipped. First: $it" }
+        else -> null
+    }
+
     private fun summarize(result: ScanResult): String? = when {
         result.partialAccess -> null // the limited-access banner already explains this
         result.errors.isNotEmpty() ->
@@ -197,9 +255,9 @@ class GalleryViewModel(private val repository: GalleryRepository) : ViewModel() 
         else -> null
     }
 
-    class Factory(private val repository: GalleryRepository) : ViewModelProvider.Factory {
+    class Factory(private val repository: GalleryRepository, private val sync: SyncController) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(repository) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(repository, sync) as T
     }
 
     private companion object {

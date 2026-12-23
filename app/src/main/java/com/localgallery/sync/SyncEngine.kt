@@ -1,0 +1,446 @@
+package com.localgallery.sync
+
+import com.localgallery.data.GalleryRepository
+import com.localgallery.data.local.DeleteResult
+import com.localgallery.data.local.MediaDao
+import com.localgallery.data.local.MediaEntity
+import com.localgallery.data.local.MediaStoreSource
+import com.localgallery.data.local.MediaSyncState
+import com.localgallery.data.remote.ManifestCodec
+import com.localgallery.data.remote.ManifestDto
+import com.localgallery.data.remote.ManifestItem
+import com.localgallery.data.remote.NasClient
+import com.localgallery.data.remote.NasError
+import com.localgallery.data.remote.NasResult
+import com.localgallery.data.remote.NasUpload
+import com.localgallery.data.remote.userMessage
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+
+/** A NAS call inside a sync step failed; carries the typed reason so the loop can decide what it means. */
+private class NasStepFailure(val error: NasError) : Exception(error.userMessage())
+
+/**
+ * The two-way delta sync (CLAUDE.md "Sync Algorithm Rules"): reachability, local scan, fetch the NAS manifest,
+ * reconcile each content hash, apply the safety fuse, execute, commit the manifest.
+ *
+ * Decisions live in [Reconciler] and [DeleteFuse] (pure, unit tested). This class only runs them against the
+ * [NasClient], [MediaStoreSource] and Room, and persists the result of every step as it goes, so a sync that is
+ * interrupted (app killed, Wi-Fi lost) simply resumes on the next run.
+ */
+class SyncEngine(
+    private val dao: MediaDao,
+    private val repository: GalleryRepository,
+    private val mediaStore: MediaStoreSource,
+    private val hasher: Hasher = Hasher(),
+    private val log: SyncLog = SyncLog(),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    /** Only one sync at a time, whether it was started by the UI or by WorkManager. */
+    private val runLock = Mutex()
+
+    suspend fun run(nas: NasClient, options: SyncOptions = SyncOptions(), onProgress: (SyncState) -> Unit = {}): SyncOutcome =
+        runLock.withLock { execute(nas, options, onProgress) }
+
+    private suspend fun execute(nas: NasClient, options: SyncOptions, onProgress: (SyncState) -> Unit): SyncOutcome {
+        onProgress(SyncState.Checking)
+        when (val reach = nas.checkConnection()) {
+            is NasResult.Failure -> {
+                val error = reach.error
+                if (error.isConnectivity()) {
+                    log.info("NAS not reachable; keeping pending changes for later.")
+                    return SyncOutcome.Offline
+                }
+                log.error("Cannot start sync: ${error.userMessage()}")
+                return SyncOutcome.Failed(error.userMessage())
+            }
+            is NasResult.Success -> Unit
+        }
+
+        val scan = try {
+            repository.refresh(options.fullAccess)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = "Could not read this device's photos: ${e.message ?: e.javaClass.simpleName}"
+            log.error(message)
+            return SyncOutcome.Failed(message)
+        }
+        scan.errors.forEach { log.warn("Skipped while scanning: $it") }
+
+        val manifest = when (val fetched = fetchManifest(nas)) {
+            is Fetched.Ok -> fetched.manifest
+            is Fetched.Fail -> return fetched.outcome
+        }
+
+        val rows = dao.getAll()
+        val plan = Reconciler.plan(rows, manifest.items, options.allowDeletes)
+        val deletes = plan.filter { it.isDelete }
+        val libraryCount = maxOf(
+            rows.count { it.mediaStoreId != null && !it.syncState.isDeleted },
+            manifest.items.values.count { !it.isDeleted },
+        )
+        val fuse = DeleteFuse.apply(deletes, libraryCount, options.approvedDeletes)
+        if (fuse.held.isNotEmpty()) {
+            log.warn(
+                "Safety fuse: ${fuse.held.size} deletes held back (limit: ${DeleteFuse.MAX_FILES} files or " +
+                    "${(DeleteFuse.MAX_FRACTION * 100).toInt()}% of $libraryCount). Nothing was deleted.",
+            )
+        }
+        val actions = plan.filter { !it.isDelete } + fuse.allowed
+        log.info("Sync plan: ${actions.size} actions, ${fuse.held.size} deletes held, library $libraryCount.")
+
+        val run = Run(nas, manifest)
+        var done = 0
+        for (action in actions) {
+            onProgress(SyncState.Syncing(done, actions.size, describe(action)))
+            try {
+                run.apply(action)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NasStepFailure) {
+                if (e.error.isConnectivity()) {
+                    log.warn("Lost the NAS connection after $done of ${actions.size} actions; progress is saved.")
+                    run.commitQuietly()
+                    return SyncOutcome.Offline
+                }
+                run.problem("${nameOf(action)}: ${e.message}")
+            } catch (e: Exception) {
+                run.problem("${nameOf(action)}: ${e.message ?: e.javaClass.simpleName}")
+            }
+            done++
+            if (run.pendingChanges >= COMMIT_EVERY) {
+                run.commit()?.let { return SyncOutcome.Failed(it) }
+            }
+        }
+        run.commit()?.let { return SyncOutcome.Failed(it) }
+
+        val held = fuse.held.map { it.toPending() }
+        log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
+        return SyncOutcome.Completed(run.summary(), held, run.needsSystemDelete.toList())
+    }
+
+    /** After the user approved Android's own delete prompt for [hashes]: record them as deleted. */
+    suspend fun recordLocalDeletes(hashes: Collection<String>) {
+        val now = clock()
+        val rows = hashes.mapNotNull { dao.get(it) }.map {
+            it.copy(syncState = MediaSyncState.DELETED_TOMBSTONE, mediaStoreId = null, deletedAtMillis = it.deletedAtMillis ?: now)
+        }
+        if (rows.isNotEmpty()) dao.upsertAll(rows)
+    }
+
+    private sealed interface Fetched {
+        data class Ok(val manifest: ManifestDto) : Fetched
+        data class Fail(val outcome: SyncOutcome) : Fetched
+    }
+
+    /** A missing manifest is a new, empty NAS. An unreadable one stops the sync: guessing could overwrite it. */
+    private suspend fun fetchManifest(nas: NasClient): Fetched {
+        val buffer = ByteArrayOutputStream()
+        return when (val result = nas.getFile(ManifestCodec.PATH, buffer)) {
+            is NasResult.Success -> try {
+                Fetched.Ok(ManifestCodec.decode(buffer.toByteArray()))
+            } catch (e: SerializationException) {
+                val message = "The NAS sync index is unreadable, so nothing was changed. (${e.message})"
+                log.error(message)
+                Fetched.Fail(SyncOutcome.Failed(message))
+            } catch (e: IllegalArgumentException) {
+                val message = "The NAS sync index is unreadable, so nothing was changed. (${e.message})"
+                log.error(message)
+                Fetched.Fail(SyncOutcome.Failed(message))
+            }
+            is NasResult.Failure -> when {
+                result.error is NasError.NotFound -> Fetched.Ok(ManifestDto())
+                result.error.isConnectivity() -> Fetched.Fail(SyncOutcome.Offline)
+                else -> {
+                    log.error("Could not read the NAS sync index: ${result.error.userMessage()}")
+                    Fetched.Fail(SyncOutcome.Failed(result.error.userMessage()))
+                }
+            }
+        }
+    }
+
+    /** State for one execution: the manifest changes still to be written, counters and problems. */
+    private inner class Run(private val nas: NasClient, private var base: ManifestDto) {
+        private val changes = LinkedHashMap<String, ManifestItem>()
+        val problems = ArrayList<String>()
+        val needsSystemDelete = ArrayList<SystemDeleteItem>()
+        private var uploaded = 0
+        private var downloaded = 0
+        private var movedOnNas = 0
+        private var movedLocally = 0
+        private var deletedLocally = 0
+        private var trashedOnNas = 0
+
+        val pendingChanges: Int get() = changes.size
+
+        fun summary() = SyncSummary(uploaded, downloaded, movedOnNas, movedLocally, deletedLocally, trashedOnNas, problems.toList())
+
+        fun problem(message: String) {
+            problems += message
+            log.warn(message)
+        }
+
+        suspend fun apply(action: SyncAction) {
+            when (action) {
+                is SyncAction.Upload -> upload(action.row)
+                is SyncAction.Download -> download(action.contentHash, action.item)
+                is SyncAction.MarkSynced -> save(action.row.copy(syncState = MediaSyncState.SYNCED, updatedAtMillis = action.item.updatedAtMillis))
+                is SyncAction.MoveRemote -> moveRemote(action.row, action.item)
+                is SyncAction.MoveLocal -> moveLocal(action.row, action.item)
+                is SyncAction.TrashRemote -> trashRemote(action.row, action.item)
+                is SyncAction.DeleteLocal -> deleteLocal(action.row, action.item)
+                is SyncAction.Tombstone -> save(action.row.toTombstone(action.row.deletedAtMillis ?: clock()))
+            }
+        }
+
+        private suspend fun upload(row: MediaEntity) {
+            val id = checkNotNull(row.mediaStoreId)
+            // The file must still be the one we scanned, or its hash (its identity) would be wrong on the NAS.
+            val current = withContext(ioDispatcher) { mediaStore.openForHashing(id, row.isVideo).use { hasher.fastHash(it) } }
+            if (current != row.contentHash) {
+                problem("${row.displayName} changed while syncing; it will be picked up on the next sync.")
+                return
+            }
+            val fullHash = withContext(ioDispatcher) { mediaStore.openForUpload(id, row.isVideo).use { hasher.fullHash(it) } }
+            val path = row.relativePath + row.displayName
+            val upload = NasUpload(row.sizeBytes, row.mimeType) { mediaStore.openForUpload(id, row.isVideo) }
+            when (val put = nas.putFile(path, upload)) {
+                is NasResult.Success -> Unit
+                is NasResult.Failure -> {
+                    val error = put.error
+                    if (error is NasError.Other && error.httpCode == 412) {
+                        // Already there: fine if it is this very file (an interrupted earlier sync), otherwise a clash.
+                        if (remoteSha256(path) != fullHash) {
+                            problem("${row.displayName}: a different file with that name already exists in $path's folder on the NAS; skipped.")
+                            return
+                        }
+                    } else {
+                        throw NasStepFailure(error)
+                    }
+                }
+            }
+            changes[row.contentHash] = row.toManifestItem(row.updatedAtMillis, fullHash)
+            save(row.copy(syncState = MediaSyncState.SYNCED))
+            uploaded++
+            log.info("Uploaded $path")
+        }
+
+        private suspend fun remoteSha256(path: String): String? {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val sink = DigestOutputStream(DiscardingOutputStream, digest)
+            return when (nas.getFile(path, sink)) {
+                is NasResult.Success -> digest.digest().toHex()
+                is NasResult.Failure -> null
+            }
+        }
+
+        private suspend fun download(hash: String, item: ManifestItem) {
+            val isVideo = item.mimeType.startsWith("video/")
+            val digest = MessageDigest.getInstance("SHA-256")
+            val created = try {
+                mediaStore.createItem(item.relativePath, item.displayName, item.mimeType, isVideo, item.dateTakenMillis) { out ->
+                    when (val got = nas.getFile(item.remotePath, DigestOutputStream(out, digest))) {
+                        is NasResult.Success -> Unit
+                        is NasResult.Failure -> throw NasStepFailure(got.error)
+                    }
+                }
+            } catch (e: IllegalArgumentException) {
+                problem("${item.displayName}: Android does not allow saving ${if (isVideo) "videos" else "photos"} in ${item.relativePath}; skipped.")
+                return
+            }
+
+            suspend fun discard(reason: String) {
+                mediaStore.delete(created.mediaStoreId, isVideo)
+                problem("${item.displayName}: $reason")
+            }
+            if (created.displayName != item.displayName) {
+                discard("a different file already has that name in ${item.relativePath}; skipped.")
+                return
+            }
+            if (item.sha256 != null && digest.digest().toHex() != item.sha256) {
+                discard("the download did not match the NAS copy (checksum); discarded and will retry.")
+                return
+            }
+            val stored = withContext(ioDispatcher) { mediaStore.openForHashing(created.mediaStoreId, isVideo).use { hasher.fastHash(it) } }
+            if (stored != hash) {
+                discard("the downloaded file did not match its identity; discarded and will retry.")
+                return
+            }
+            save(
+                MediaEntity(
+                    contentHash = hash,
+                    displayName = item.displayName,
+                    relativePath = item.relativePath,
+                    mimeType = item.mimeType,
+                    sizeBytes = created.sizeBytes,
+                    dateTakenMillis = item.dateTakenMillis,
+                    lastModifiedMillis = created.lastModifiedMillis,
+                    mediaStoreId = created.mediaStoreId,
+                    syncState = MediaSyncState.SYNCED,
+                    updatedAtMillis = item.updatedAtMillis,
+                    durationMs = created.durationMs,
+                ),
+            )
+            downloaded++
+            log.info("Downloaded ${item.remotePath}")
+        }
+
+        private suspend fun moveRemote(row: MediaEntity, item: ManifestItem) {
+            val to = row.relativePath + row.displayName
+            nas.moveFile(item.remotePath, to).orThrow()
+            changes[row.contentHash] = item.copy(relativePath = row.relativePath, displayName = row.displayName, updatedAtMillis = row.updatedAtMillis)
+            save(row.copy(syncState = MediaSyncState.SYNCED))
+            movedOnNas++
+            log.info("Moved on NAS: ${item.remotePath} -> $to")
+        }
+
+        private suspend fun moveLocal(row: MediaEntity, item: ManifestItem) {
+            mediaStore.move(checkNotNull(row.mediaStoreId), row.isVideo, item.relativePath, item.displayName)
+            save(
+                row.copy(
+                    relativePath = item.relativePath,
+                    displayName = item.displayName,
+                    syncState = MediaSyncState.SYNCED,
+                    updatedAtMillis = item.updatedAtMillis,
+                ),
+            )
+            movedLocally++
+            log.info("Moved locally: ${row.relativePath}${row.displayName} -> ${item.remotePath}")
+        }
+
+        private suspend fun trashRemote(row: MediaEntity, item: ManifestItem) {
+            when (val result = nas.trashFile(item.remotePath)) {
+                is NasResult.Success -> Unit
+                is NasResult.Failure -> if (result.error !is NasError.NotFound) throw NasStepFailure(result.error)
+            }
+            val deletedAt = row.deletedAtMillis ?: clock()
+            changes[row.contentHash] = item.copy(isDeleted = true, updatedAtMillis = deletedAt)
+            save(row.toTombstone(deletedAt))
+            trashedOnNas++
+            log.info("Moved to NAS .trash: ${item.remotePath}")
+        }
+
+        private suspend fun deleteLocal(row: MediaEntity, item: ManifestItem) {
+            val id = checkNotNull(row.mediaStoreId)
+            // Never delete a file that is not the one the NAS says was deleted (the path may hold something new).
+            val current = withContext(ioDispatcher) {
+                try {
+                    mediaStore.openForHashing(id, row.isVideo).use { hasher.fastHash(it) }
+                } catch (e: java.io.IOException) {
+                    null // already gone
+                }
+            }
+            if (current != null && current != row.contentHash) {
+                problem("${row.displayName}: the local file no longer matches what was deleted on the NAS; kept.")
+                return
+            }
+            when (val result = mediaStore.delete(id, row.isVideo)) {
+                DeleteResult.Deleted, DeleteResult.AlreadyGone -> {
+                    save(row.toTombstone(item.updatedAtMillis))
+                    deletedLocally++
+                    log.info("Deleted locally: ${row.relativePath}${row.displayName}")
+                }
+                DeleteResult.NeedsUserConfirmation ->
+                    needsSystemDelete += SystemDeleteItem(row.contentHash, id, row.isVideo, row.displayName)
+                is DeleteResult.Failed -> problem("${row.displayName}: could not delete locally (${result.message}).")
+            }
+        }
+
+        private suspend fun save(row: MediaEntity) = dao.upsertAll(listOf(row))
+
+        private fun MediaEntity.toTombstone(deletedAt: Long) =
+            copy(syncState = MediaSyncState.DELETED_TOMBSTONE, mediaStoreId = null, deletedAtMillis = deletedAt)
+
+        private fun <T> NasResult<T>.orThrow(): T = when (this) {
+            is NasResult.Success -> value
+            is NasResult.Failure -> throw NasStepFailure(error)
+        }
+
+        /** Writes the pending manifest changes. Returns an error message, or null on success (or nothing to write). */
+        suspend fun commit(): String? {
+            if (changes.isEmpty()) return null
+            repeat(2) { attempt ->
+                // Re-read right before writing so a change another device just made is merged, not overwritten.
+                val fresh = when (val fetched = fetchManifest(nas)) {
+                    is Fetched.Ok -> fetched.manifest
+                    is Fetched.Fail -> return (fetched.outcome as? SyncOutcome.Failed)?.message ?: "Could not reach the NAS to save the sync index."
+                }
+                val merged = LinkedHashMap(fresh.items)
+                for ((hash, item) in changes) {
+                    val current = merged[hash]
+                    if (current == null || item.updatedAtMillis >= current.updatedAtMillis) merged[hash] = item
+                }
+                val next = ManifestDto(fresh.revision + 1, clock(), merged)
+                val bytes = ManifestCodec.encode(next)
+                nas.ensureDirectory(ManifestCodec.DIRECTORY)
+                when (val put = nas.putFile(ManifestCodec.PATH, NasUpload(bytes.size.toLong(), "application/json") { ByteArrayInputStream(bytes) }, overwrite = true)) {
+                    is NasResult.Failure -> return "Could not save the sync index to the NAS: ${put.error.userMessage()}"
+                    is NasResult.Success -> Unit
+                }
+                // Confirm our write survived (another device may have written at the same moment).
+                val check = (fetchManifest(nas) as? Fetched.Ok)?.manifest
+                if (check != null && check.revision == next.revision) {
+                    base = next
+                    changes.clear()
+                    return null
+                }
+                log.warn("The NAS sync index changed while saving (attempt ${attempt + 1}); retrying.")
+            }
+            return "The NAS sync index kept changing while saving. Your files are safe; it will be retried next sync."
+        }
+
+        suspend fun commitQuietly() {
+            commit()?.let { log.warn(it) }
+        }
+    }
+
+    private fun NasError.isConnectivity() = this is NasError.Unreachable || this is NasError.Timeout
+
+    private fun SyncAction.toPending(): PendingDelete = when (this) {
+        is SyncAction.DeleteLocal -> PendingDelete(row.contentHash, row.displayName, row.relativePath, DeleteDirection.LOCAL)
+        is SyncAction.TrashRemote -> PendingDelete(row.contentHash, row.displayName, row.relativePath, DeleteDirection.REMOTE)
+        else -> error("Only deletes can be held back")
+    }
+
+    private fun nameOf(action: SyncAction): String = when (action) {
+        is SyncAction.Upload -> action.row.displayName
+        is SyncAction.Download -> action.item.displayName
+        is SyncAction.MarkSynced -> action.row.displayName
+        is SyncAction.MoveRemote -> action.row.displayName
+        is SyncAction.MoveLocal -> action.row.displayName
+        is SyncAction.DeleteLocal -> action.row.displayName
+        is SyncAction.TrashRemote -> action.row.displayName
+        is SyncAction.Tombstone -> action.row.displayName
+    }
+
+    private fun describe(action: SyncAction): String = when (action) {
+        is SyncAction.Upload -> "Uploading ${nameOf(action)}"
+        is SyncAction.Download -> "Downloading ${nameOf(action)}"
+        is SyncAction.MoveRemote, is SyncAction.MoveLocal -> "Moving ${nameOf(action)}"
+        is SyncAction.DeleteLocal, is SyncAction.TrashRemote, is SyncAction.Tombstone -> "Removing ${nameOf(action)}"
+        is SyncAction.MarkSynced -> "Checking ${nameOf(action)}"
+    }
+
+    private object DiscardingOutputStream : OutputStream() {
+        override fun write(b: Int) = Unit
+        override fun write(b: ByteArray, off: Int, len: Int) = Unit
+    }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        const val COMMIT_EVERY = 20
+    }
+}
