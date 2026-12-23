@@ -65,6 +65,17 @@ object Permissions {
 
     const val LOCATION = Manifest.permission.ACCESS_MEDIA_LOCATION
 
+    /**
+     * Android 17 (API 37) hides local-network devices from apps without this runtime permission: connections to
+     * the NAS just hang. Older versions have no such check, so it only applies from 37.
+     */
+    const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+    val localNetworkApplicable: Boolean get() = Build.VERSION.SDK_INT >= 37
+
+    fun localNetworkGranted(context: Context): Boolean =
+        !localNetworkApplicable ||
+            ContextCompat.checkSelfPermission(context, LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+
     /** All Files Access only exists as a user-facing switch from Android 11. */
     val allFilesApplicable: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 

@@ -1,6 +1,8 @@
 package com.localgallery.ui.navigation
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,8 @@ import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
 import com.localgallery.ui.settings.MenuScreen
+import com.localgallery.ui.settings.SettingsScreen
+import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
 import com.localgallery.ui.viewer.ViewerScreen
@@ -65,6 +69,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
 @Composable
 fun GalleryApp(
     viewModel: GalleryViewModel,
+    settingsViewModel: SettingsViewModel,
     windowSizeClass: WindowSizeClass,
     allFilesGranted: Boolean,
     onOpenAllFilesSettings: () -> Unit,
@@ -76,6 +81,21 @@ fun GalleryApp(
 
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
+    var showNasSettings by rememberSaveable { mutableStateOf(false) }
+    // Android 17 needs the local-network permission before the NAS can be reached; ask when first testing.
+    val appContext = LocalContext.current
+    val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) settingsViewModel.testConnection() else settingsViewModel.onLocalNetworkDenied()
+    }
+    val onTestConnection = {
+        if (Permissions.localNetworkGranted(appContext)) {
+            settingsViewModel.testConnection()
+        } else {
+            localNetworkLauncher.launch(Permissions.LOCAL_NETWORK)
+        }
+    }
+    val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val nasSummary by settingsViewModel.summary.collectAsStateWithLifecycle()
 
     val wide = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
     val columns = when (windowSizeClass.widthSizeClass) {
@@ -96,6 +116,7 @@ fun GalleryApp(
     }
 
     BackHandler(enabled = viewerHash == null && state.selecting) { viewModel.exitSelection() }
+    BackHandler(enabled = showNasSettings && tab == Tab.Menu) { showNasSettings = false }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxSize()) {
@@ -135,11 +156,35 @@ fun GalleryApp(
                         },
                     )
                     Tab.Collections -> CollectionsScreen()
-                    Tab.Menu -> MenuScreen(
-                        allFilesApplicable = Permissions.allFilesApplicable,
-                        allFilesGranted = allFilesGranted,
-                        onOpenAllFilesSettings = onOpenAllFilesSettings,
-                    )
+                    Tab.Menu -> if (showNasSettings) {
+                        SettingsScreen(
+                            state = settingsState,
+                            allFilesApplicable = Permissions.allFilesApplicable,
+                            allFilesGranted = allFilesGranted,
+                            bottomInset = bottomInset,
+                            onBack = { showNasSettings = false },
+                            onUrlChange = settingsViewModel::onUrlChange,
+                            onUsernameChange = settingsViewModel::onUsernameChange,
+                            onPasswordChange = settingsViewModel::onPasswordChange,
+                            onTogglePasswordVisible = settingsViewModel::togglePasswordVisible,
+                            onAllowCleartextChange = settingsViewModel::onAllowCleartextChange,
+                            onForgetCertificate = settingsViewModel::forgetCertificate,
+                            onTest = onTestConnection,
+                            onOpenAppSettings = onOpenAppSettings,
+                            onSave = settingsViewModel::save,
+                            onTrustCertificate = settingsViewModel::trustCertificate,
+                            onDismissCertificate = settingsViewModel::dismissCertificatePrompt,
+                            onOpenAllFilesSettings = onOpenAllFilesSettings,
+                        )
+                    } else {
+                        MenuScreen(
+                            allFilesApplicable = Permissions.allFilesApplicable,
+                            allFilesGranted = allFilesGranted,
+                            nasSummary = nasSummary,
+                            onOpenNasSettings = { showNasSettings = true },
+                            onOpenAllFilesSettings = onOpenAllFilesSettings,
+                        )
+                    }
                 }
                 if (!wide && !(tab == Tab.Pictures && state.selecting)) {
                     FloatingNavBar(

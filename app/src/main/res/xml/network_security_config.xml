@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Plain http:// to the NAS is only possible when the user switches on "Allow unencrypted connection" in the
+    app's settings; WebDavNasClient refuses http:// otherwise. Android needs cleartext permitted here so the
+    app's own policy can decide, because a NAS is addressed by a local IP, which cannot be listed in advance.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
