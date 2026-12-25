@@ -21,6 +21,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSink
 import okio.source
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 /**
  * [NasClient] over WebDAV using OkHttp. Only `PROPFIND`, `MKCOL`, `PUT`, `GET` and `MOVE` are ever sent: there is
@@ -189,10 +195,28 @@ class WebDavNasClient internal constructor(
 
     private suspend fun <T> execute(client: OkHttpClient, request: Request, handle: suspend (Response) -> NasResult<T>): NasResult<T> =
         try {
-            client.newCall(request).await().use { handle(it) }
+            val call = client.newCall(request)
+            coroutineScope {
+                var finished = false
+                // Reading the body blocks, so cancellation has to close the call from another thread.
+                val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!finished) call.cancel()
+                    }
+                }
+                try {
+                    call.await().use { handle(it) }
+                } finally {
+                    finished = true
+                    canceller.cancel()
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive() // a cancelled call fails with an IOException; report the cancel
             NasResult.Failure(NasHttp.mapException(e, config.trustedFingerprint, clock()))
         }
 

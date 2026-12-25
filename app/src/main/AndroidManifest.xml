@@ -59,6 +59,9 @@
             android:name=".sync.SyncForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name=".sync.StopSyncReceiver"
+            android:exported="false" />
         <!-- WorkManager's own foreground service, for the background sync worker. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

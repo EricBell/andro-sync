@@ -33,6 +33,13 @@ object SyncNotifications {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                PendingIntent.getBroadcast(
+                    context, 0, Intent(context, StopSyncReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
         if (progress != null) {
             builder.setContentText("${progress.first} of ${progress.second}")
             builder.setProgress(progress.second, progress.first, false)

@@ -1,6 +1,12 @@
 package com.localgallery.data.remote
 
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import mockwebserver3.RecordedRequest
+import mockwebserver3.Dispatcher
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -452,5 +458,21 @@ class WebDavNasClientTest {
 
         assertTrue(client().listFiles("../etc/") is NasResult.Failure)
         assertTrue(dav.seen.isEmpty())
+    }
+
+    @Test
+    fun `cancelling a download closes the connection instead of waiting for the rest of the body`() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                MockResponse.Builder().body("x".repeat(100_000)).throttleBody(1_000, 1, TimeUnit.SECONDS).build()
+        }
+        server.start()
+        val sink = ByteArrayOutputStream()
+        val download = launch(Dispatchers.IO) { client().getFile("a.jpg", sink) }
+        while (sink.size() == 0) delay(20)
+
+        withTimeout(5_000) { download.cancelAndJoin() }
+
+        assertTrue(sink.size() < 100_000)
     }
 }

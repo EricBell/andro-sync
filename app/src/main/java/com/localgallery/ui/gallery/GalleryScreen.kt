@@ -65,6 +65,7 @@ import com.localgallery.sync.PillKind
 import com.localgallery.sync.SyncPill
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
+import com.localgallery.sync.PillAction
 
 /**
  * The Pictures tab: month-grouped grid, folder filter, pull-to-refresh, multi-select shell.
@@ -89,6 +90,8 @@ fun GalleryScreen(
     onDismissMessage: () -> Unit,
     onAllowAll: () -> Unit,
     onOpenSyncLog: () -> Unit,
+    onStopSync: () -> Unit,
+    onResumeSync: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -107,7 +110,7 @@ fun GalleryScreen(
                 }
             }
             if (state.limitedAccess) LimitedAccessBanner(onAllowAll)
-            state.pill?.let { StatusPill(it, onOpenSyncLog) }
+            state.pill?.let { StatusPill(it, onOpenSyncLog, onStopSync, onResumeSync) }
             state.message?.let { MessageBanner(it, onDismissMessage) }
 
             PullToRefreshBox(
@@ -324,7 +327,7 @@ private fun LimitedAccessBanner(onAllowAll: () -> Unit) {
 
 /** One line of sync status; tapping it opens the sync log. */
 @Composable
-private fun StatusPill(pill: SyncPill, onClick: () -> Unit) {
+private fun StatusPill(pill: SyncPill, onClick: () -> Unit, onStop: () -> Unit, onResume: () -> Unit) {
     val color = when (pill.kind) {
         PillKind.NEUTRAL, PillKind.BUSY -> GalleryColors.Dim
         PillKind.OK -> GalleryColors.Ok
@@ -337,14 +340,21 @@ private fun StatusPill(pill: SyncPill, onClick: () -> Unit) {
         color = GalleryColors.CardHigh,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Text(
-            pill.text,
-            fontSize = 13.sp,
-            color = color,
-            maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                pill.text,
+                fontSize = 13.sp,
+                color = color,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            when (pill.action) {
+                PillAction.STOP -> TextButton(onClick = onStop) { Text("Stop") }
+                PillAction.RESUME -> TextButton(onClick = onResume) { Text("Resume") }
+                null -> Unit
+            }
+        }
     }
 }
 

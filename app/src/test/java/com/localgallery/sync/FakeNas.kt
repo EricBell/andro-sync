@@ -8,6 +8,7 @@ import com.localgallery.data.remote.NasError
 import com.localgallery.data.remote.NasResult
 import com.localgallery.data.remote.NasUpload
 import java.io.OutputStream
+import kotlinx.coroutines.awaitCancellation
 
 /** In-memory NAS that records every call, so tests can assert what sync did (and did not) do. */
 class FakeNas : NasClient {
@@ -40,6 +41,10 @@ class FakeNas : NasClient {
 
     /** Go offline after this many successful media transfers. */
     var dropAfterTransfers: Int? = null
+
+    /** A media transfer of this path never finishes. An upload leaves its first [partialBytes] behind first. */
+    var hangOn: String? = null
+    var partialBytes = 0
     private var transfers = 0
 
     val mediaPuts: List<String> get() = puts.filter { it != ManifestCodec.PATH }
@@ -73,6 +78,10 @@ class FakeNas : NasClient {
         if (isManifest) beforeManifestPut?.invoke()
         if (!isManifest) onMediaPut?.invoke()
         if (!overwrite && relativePath in files) return NasResult.Failure(NasError.Other("exists", 412))
+        if (relativePath == hangOn) {
+            if (partialBytes > 0) files[relativePath] = upload.open().use { it.readBytes() }.copyOf(partialBytes)
+            awaitCancellation()
+        }
         files[relativePath] = upload.open().use { it.readBytes() }
         puts += relativePath
         if (!isManifest) { acceptedMediaPuts++; countTransfer() }
@@ -82,6 +91,7 @@ class FakeNas : NasClient {
     override suspend fun getFile(relativePath: String, sink: OutputStream): NasResult<Long> {
         if (!reachable) return offline()
         val bytes = files[relativePath] ?: return NasResult.Failure(NasError.NotFound)
+        if (relativePath == hangOn) awaitCancellation()
         gets += relativePath
         sink.write(bytes)
         if (relativePath != ManifestCodec.PATH) countTransfer()

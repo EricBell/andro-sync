@@ -209,6 +209,8 @@ fun GalleryApp(
                         columns = columns,
                         bottomInset = bottomInset,
                         onRefresh = viewModel::pullToRefresh,
+                        onStopSync = viewModel::stopSync,
+                        onResumeSync = viewModel::resumeSync,
                         onOpen = { viewerHash = it.contentHash },
                         onStartSelecting = viewModel::startSelecting,
                         onLongPress = { viewModel.enterSelection(it.contentHash) },

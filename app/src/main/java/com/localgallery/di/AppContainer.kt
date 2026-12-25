@@ -55,6 +55,7 @@ class AppContainer(context: Context) {
             fullAccess = { Permissions.mediaAccess(appContext) == MediaAccess.FULL },
             localNetworkAllowed = { Permissions.localNetworkGranted(appContext) },
             scheduleBackgroundSync = { SyncWorker.enqueue(appContext) },
+            cancelBackgroundSync = { SyncWorker.cancel(appContext) },
             keepAlive = { SyncForegroundService.start(appContext) },
         )
     }
