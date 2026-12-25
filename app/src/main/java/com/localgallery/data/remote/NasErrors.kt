@@ -16,7 +16,7 @@ fun NasError.userMessage(): String = when (val error = this) {
     is NasError.UntrustedCertificate -> if (error.pinChanged) {
         "The NAS's certificate has changed since you trusted it. If you didn't change it on the NAS, don't continue."
     } else {
-        "The NAS uses a security certificate this phone doesn't know yet."
+        "The NAS uses a security certificate this device doesn't know yet."
     }
     NasError.CleartextNotAllowed ->
         "That address uses plain http://, which sends your password unencrypted. Use https://, " +

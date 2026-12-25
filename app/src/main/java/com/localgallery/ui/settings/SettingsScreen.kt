@@ -224,7 +224,7 @@ private fun CertificateDialog(certificate: CertificateInfo, changed: Boolean, on
                     )
                 } else {
                     Text(
-                        "The NAS didn't prove who it is with a certificate this phone already trusts. That is normal for a " +
+                        "The NAS didn't prove who it is with a certificate this device already trusts. That is normal for a " +
                             "home NAS with its own certificate. Compare the fingerprint below with the one in your NAS " +
                             "settings, then trust it.",
                     )

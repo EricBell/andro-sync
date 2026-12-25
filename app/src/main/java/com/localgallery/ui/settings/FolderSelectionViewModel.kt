@@ -70,9 +70,15 @@ class FolderSelectionViewModel(
         }
     }
 
-    fun selectAllNasFolders() {
-        val folders = mutableNasState.value.folders?.keys ?: return
-        viewModelScope.launch { nas.setSyncedFolders(FolderOptions.selectAll(nas.syncedFolders.first(), folders)) }
+    /** Ticks every listed folder, from the device and the NAS. */
+    fun selectAll() {
+        val listed = options.value.map { it.path }
+        viewModelScope.launch { nas.setSyncedFolders(FolderOptions.selectAll(nas.syncedFolders.first(), listed)) }
+    }
+
+    /** Unticks everything. Stops syncing only; no file is deleted. */
+    fun clearAll() {
+        viewModelScope.launch { nas.setSyncedFolders(emptySet()) }
     }
 
     fun toggle(path: String) {

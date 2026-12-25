@@ -82,7 +82,10 @@ object FolderOptions {
 
     private fun lastName(path: String) = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
 
-    /** The selection after "Select all NAS folders": folders already covered by another ticked one are dropped. */
+    /** True when there is something listed and all of it is ticked, so the button offers "Clear all". */
+    fun allSelected(rows: List<FolderOption>): Boolean = rows.isNotEmpty() && rows.all { it.checked }
+
+    /** The selection after "Select all": folders already covered by another ticked one are dropped. */
     fun selectAll(selected: Set<String>, folders: Collection<String>): Set<String> {
         val all = (selected + folders).map(SyncScope::normalize).filter { it.isNotEmpty() }.toSet()
         return all.filter { path -> all.none { it != path && path.startsWith(it) } }.toSet()
