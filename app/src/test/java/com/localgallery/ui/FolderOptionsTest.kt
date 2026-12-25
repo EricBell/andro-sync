@@ -56,4 +56,46 @@ class FolderOptionsTest {
         val result = FolderOptions.toggle(setOf("Pictures/Trips/", "DCIM/Camera/"), "Pictures/")
         assertEquals(setOf("Pictures/", "DCIM/Camera/"), result)
     }
+
+    private val onNas = mapOf("DCIM/Camera/" to 40, "DCIM/Vacation/" to 7, "Movies/" to 2)
+
+    @Test
+    fun `NAS and device folders are merged, each listed once with both counts`() {
+        val rows = FolderOptions.build(albums, emptySet(), onNas)
+        val camera = rows.single { it.path == "DCIM/Camera/" }
+        assertEquals(5, camera.itemCount)
+        assertEquals(40, camera.nasCount)
+        assertEquals("5 on device\n40 on NAS", camera.countLabel)
+        assertEquals("7 on NAS", rows.single { it.path == "DCIM/Vacation/" }.countLabel)
+        assertEquals("1 on device", rows.single { it.path == "Download/" }.countLabel)
+    }
+
+    @Test
+    fun `an empty device can tick NAS folders, including a whole tree`() {
+        val rows = FolderOptions.build(emptyList(), setOf("DCIM/"), onNas)
+        val group = rows.single { it.isGroup }
+        assertEquals("DCIM/", group.path)
+        assertEquals(47, group.nasCount)
+        assertTrue(rows.single { it.path == "DCIM/Vacation/" }.coveredByParent)
+    }
+
+    @Test
+    fun `all subfolders counts across the device and the NAS`() {
+        val rows = FolderOptions.build(albums, emptySet(), mapOf("Pictures/Old/" to 4))
+        val group = rows.single { it.isGroup && it.path == "Pictures/" }
+        assertEquals(5, group.itemCount)
+        assertEquals(4, group.nasCount)
+    }
+
+    @Test
+    fun `without a NAS list the rows show device counts only`() {
+        val camera = FolderOptions.build(albums, emptySet()).single { it.path == "DCIM/Camera/" }
+        assertEquals("5", camera.countLabel)
+    }
+
+    @Test
+    fun `select all keeps other ticks and drops folders covered by a parent`() {
+        val result = FolderOptions.selectAll(setOf("Download/", "DCIM/"), onNas.keys)
+        assertEquals(setOf("Download/", "DCIM/", "Movies/"), result)
+    }
 }

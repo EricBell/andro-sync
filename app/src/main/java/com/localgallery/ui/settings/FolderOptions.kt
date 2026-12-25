@@ -14,16 +14,30 @@ data class FolderOption(
     val coveredByParent: Boolean,
     /** True for a parent entry that stands for all its subfolders. */
     val isGroup: Boolean,
-)
+    /** Files the NAS has here, or null when the NAS list is not available. [itemCount] is this device's. */
+    val nasCount: Int? = null,
+) {
+    /** Where the folder is and how many files it has there. */
+    val countLabel: String
+        get() {
+            val nas = nasCount ?: return "$itemCount"
+            return when {
+                itemCount > 0 && nas > 0 -> "$itemCount on device\n$nas on NAS"
+                nas > 0 -> "$nas on NAS"
+                itemCount > 0 -> "$itemCount on device"
+                else -> "0"
+            }
+        }
+}
 
 /**
- * Builds the picker rows from the device's folders. Each folder appears once. A top-level folder that holds two or
+ * Builds the picker rows from the device's folders and, when known, the NAS's. Each folder appears once. A top-level folder that holds two or
  * more subfolders (for example `Pictures/` holding `Screenshots/` and `Trips/`) also gets one entry for the whole
  * tree, because selecting a folder includes its subfolders. Pure, so it is unit tested.
  */
 object FolderOptions {
 
-    fun build(albums: List<Album>, selected: Set<String>): List<FolderOption> {
+    fun build(albums: List<Album>, selected: Set<String>, nasFolders: Map<String, Int>? = null): List<FolderOption> {
         val chosen = selected.map(SyncScope::normalize).filter { it.isNotEmpty() }.toSet()
         val counts = HashMap<String, Int>()
         val names = HashMap<String, String>()
@@ -32,12 +46,14 @@ object FolderOptions {
             counts[path] = (counts[path] ?: 0) + album.itemCount
             names[path] = album.name
         }
-        // A saved folder that is empty right now (or whose photos moved) must stay visible so it can be unticked.
-        for (path in chosen) if (path !in counts) {
-            counts[path] = 0
-            names[path] = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+        val nasCounts = HashMap<String, Int>()
+        for ((folder, count) in nasFolders.orEmpty()) {
+            val path = SyncScope.normalize(folder)
+            if (path.isEmpty()) continue
+            nasCounts[path] = (nasCounts[path] ?: 0) + count
+            counts.putIfAbsent(path, 0)
+            names.putIfAbsent(path, lastName(path))
         }
-
         val groupRoots = counts.keys
             .filter { it.count { c -> c == '/' } >= 2 }
             .groupBy { it.substringBefore('/') + "/" }
@@ -45,15 +61,31 @@ object FolderOptions {
             .keys
             .filter { it !in counts }
 
+        // A saved folder that is empty right now (or whose photos moved) must stay visible so it can be unticked.
+        for (path in chosen) if (path !in counts && path !in groupRoots) {
+            counts[path] = 0
+            names[path] = lastName(path)
+        }
+
         val rows = ArrayList<FolderOption>()
         for (root in groupRoots) {
             val total = counts.filterKeys { it.startsWith(root) }.values.sum()
-            rows += option(root, "$root (all subfolders)", total, chosen, isGroup = true)
+            val nasTotal = nasFolders?.let { nasCounts.filterKeys { it.startsWith(root) }.values.sum() }
+            rows += option(root, "$root (all subfolders)", total, chosen, isGroup = true).copy(nasCount = nasTotal)
         }
         for ((path, count) in counts) {
-            rows += option(path, names.getValue(path), count, chosen, isGroup = false)
+            val nasCount = nasFolders?.let { nasCounts[path] ?: 0 }
+            rows += option(path, names.getValue(path), count, chosen, isGroup = false).copy(nasCount = nasCount)
         }
         return rows.sortedWith(compareBy({ it.path.substringBefore('/').lowercase() }, { !it.isGroup }, { it.path.lowercase() }))
+    }
+
+    private fun lastName(path: String) = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+
+    /** The selection after "Select all NAS folders": folders already covered by another ticked one are dropped. */
+    fun selectAll(selected: Set<String>, folders: Collection<String>): Set<String> {
+        val all = (selected + folders).map(SyncScope::normalize).filter { it.isNotEmpty() }.toSet()
+        return all.filter { path -> all.none { it != path && path.startsWith(it) } }.toSet()
     }
 
     private fun option(path: String, name: String, count: Int, chosen: Set<String>, isGroup: Boolean): FolderOption {

@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
         FolderSelectionViewModel.Factory(
             (application as LocalGalleryApp).container.repository,
             (application as LocalGalleryApp).container.nasRepository,
+            (application as LocalGalleryApp).container.syncController,
         )
     }
 
