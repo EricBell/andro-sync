@@ -41,6 +41,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     companion object {
         private const val UNIQUE_NAME = "nas-sync"
 
+        /** Drops the queued or running background sync. */
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_NAME)
+        }
+
         /** Queues one background sync, only on an unmetered network. Does nothing if one is already queued. */
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<SyncWorker>()

@@ -14,6 +14,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /** Android's own "allow this app to delete these files?" prompt for deletes it could not do silently. */
 class SystemDeleteRequest(val items: List<SystemDeleteItem>, val intentSender: IntentSender)
@@ -37,6 +44,8 @@ class SyncController(
     private val scheduleBackgroundSync: () -> Unit = {},
     /** Keeps the app alive (foreground service + notification) while a sync runs, even with the screen locked. */
     private val keepAlive: () -> Unit = {},
+    /** Drops the queued or running background sync, so a stopped sync does not come back by itself. */
+    private val cancelBackgroundSync: () -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow<SyncState>(SyncState.Idle)
     val state: StateFlow<SyncState> = mutableState
@@ -61,9 +70,27 @@ class SyncController(
     }
     private var lastFinishedMillis = 0L
 
+    /** The engine run that [stop] cancels. */
+    @Volatile private var runJob: Job? = null
+    @Volatile private var stopRequested = false
+
+    /**
+     * Stops the running sync. Finished work is kept, and no sync starts again until the user asks for one
+     * (pull to refresh, Resume, Check NAS). Does nothing when no sync is running.
+     */
+    fun stop() {
+        if (!running.get()) return
+        stopRequested = true
+        runJob?.cancel()
+        cancelBackgroundSync()
+    }
+
+    /** The user asked to carry on after a stop. */
+    fun resume() = requestSync(automatic = false, userRequested = true)
+
     /** Starts a sync in the background. [automatic] runs (app open) are skipped if one just finished. */
-    fun requestSync(automatic: Boolean, approvedDeletes: Set<String> = emptySet()) {
-        scope.launch { sync(automatic, approvedDeletes) }
+    fun requestSync(automatic: Boolean, approvedDeletes: Set<String> = emptySet(), userRequested: Boolean = false) {
+        scope.launch { sync(automatic, approvedDeletes, userRequested = userRequested) }
     }
 
     /** What the "Recently deleted" screen shows (needs the NAS). */
@@ -118,12 +145,26 @@ class SyncController(
     }
 
     /** "Check NAS": re-uploads files the NAS index lists but the NAS no longer has. Never deletes. */
-    suspend fun checkNas(): SyncState = sync(automatic = false, verifyNas = true)
+    suspend fun checkNas(): SyncState = sync(automatic = false, verifyNas = true, userRequested = true)
 
-    /** Runs a sync and returns where it ended up. Returns the current state if one is already running. */
-    suspend fun sync(automatic: Boolean = false, approvedDeletes: Set<String> = emptySet(), verifyNas: Boolean = false): SyncState {
+    /**
+     * Runs a sync and returns where it ended up. Returns the current state if one is already running.
+     * After a [stop], only a [userRequested] sync runs.
+     */
+    suspend fun sync(
+        automatic: Boolean = false,
+        approvedDeletes: Set<String> = emptySet(),
+        verifyNas: Boolean = false,
+        userRequested: Boolean = false,
+    ): SyncState {
         if (!running.compareAndSet(false, true)) return mutableState.value
+        stopRequested = false
         try {
+            if (userRequested) {
+                nasRepository.setSyncStopped(false)
+            } else if (nasRepository.lastSync.first().stopped) {
+                return mutableState.value as? SyncState.Stopped ?: set(SyncState.Stopped())
+            }
             if (automatic && clock() - lastFinishedMillis < AUTO_SYNC_MIN_GAP_MS) return mutableState.value
             val settings = nasRepository.settings.first()
             hideSecrets(settings)
@@ -152,8 +193,18 @@ class SyncController(
             mutableState.value = SyncState.Checking
             keepAlive()
             val outcome = try {
-                engine.run(nas, options) { mutableState.value = it }
+                coroutineScope {
+                    val run = async { engine.run(nas, options) { mutableState.value = it } }
+                    runJob = run
+                    if (stopRequested) run.cancel()
+                    run.await()
+                }
             } catch (e: CancellationException) {
+                if (stopRequested) {
+                    val stopped = recordStop()
+                    currentCoroutineContext().ensureActive() // the caller itself was cancelled too (the worker)
+                    return stopped
+                }
                 mutableState.value = SyncState.Idle
                 throw e
             } catch (e: Exception) {
@@ -164,8 +215,19 @@ class SyncController(
             lastFinishedMillis = clock()
             return set(finish(outcome))
         } finally {
+            runJob = null
             running.set(false)
         }
+    }
+
+    private suspend fun recordStop(): SyncState {
+        val at = mutableState.value as? SyncState.Syncing
+        val stopped = SyncState.Stopped(at?.done ?: 0, at?.total ?: 0)
+        withContext(NonCancellable) { nasRepository.setSyncStopped(true) }
+        val progress = if (at == null) "" else " after ${at.done} of ${at.total}"
+        log.info("Sync stopped by you$progress. It will not restart until you pull to refresh or tap Resume.")
+        lastFinishedMillis = clock()
+        return set(stopped)
     }
 
     private suspend fun finish(outcome: SyncOutcome): SyncState = when (outcome) {
@@ -221,7 +283,7 @@ class SyncController(
     fun confirmDeletes() {
         val awaiting = mutableState.value as? SyncState.AwaitingDeleteConfirmation ?: return
         log.info("User confirmed ${awaiting.items.size} held deletes.")
-        requestSync(automatic = false, approvedDeletes = awaiting.items.map { it.contentHash }.toSet())
+        requestSync(automatic = false, approvedDeletes = awaiting.items.map { it.contentHash }.toSet(), userRequested = true)
     }
 
     /** The user said no. Nothing is deleted; the same deletes are offered again on the next sync. */

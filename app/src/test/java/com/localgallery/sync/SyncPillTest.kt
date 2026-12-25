@@ -18,8 +18,8 @@ class SyncPillTest {
 
     @Test
     fun `running states are busy`() {
-        assertEquals(SyncPill("Checking NAS…", PillKind.BUSY), pill(SyncState.Checking))
-        assertEquals(SyncPill("Syncing 12 of 340", PillKind.BUSY), pill(SyncState.Syncing(12, 340, "x")))
+        assertEquals(SyncPill("Checking NAS…", PillKind.BUSY, PillAction.STOP), pill(SyncState.Checking))
+        assertEquals(SyncPill("Syncing 12 of 340", PillKind.BUSY, PillAction.STOP), pill(SyncState.Syncing(12, 340, "x")))
     }
 
     @Test
@@ -64,5 +64,11 @@ class SyncPillTest {
             SyncPill("Synced 3 d ago · 1 skipped", PillKind.WARN),
             pill(SyncState.Idle, LastSync(now - 3 * 86_400_000L, skipped = 1)),
         )
+    }
+
+    @Test
+    fun `a stopped sync offers Resume, live or remembered`() {
+        assertEquals(SyncPill("Sync stopped at 12 of 340", PillKind.WARN, PillAction.RESUME), pill(SyncState.Stopped(12, 340)))
+        assertEquals(SyncPill("Sync stopped", PillKind.WARN, PillAction.RESUME), pill(SyncState.Idle, LastSync(stopped = true)))
     }
 }

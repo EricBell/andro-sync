@@ -27,6 +27,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** The folders that hold files in the NAS index, for "Folders to sync". */
 sealed interface NasFolderListing {
@@ -304,8 +307,25 @@ class SyncEngine(
         log.info("Sync plan: ${actions.size} actions, ${fuse.held.size} deletes held, library $libraryCount.")
 
         val run = Run(nas, manifest, check)
+        try {
+            return perform(nas, run, actions, fuse.held, onProgress)
+        } catch (e: CancellationException) {
+            // Stopped part-way: record what finished, so it is neither lost nor transferred again.
+            withContext(NonCancellable) { run.commitQuietly() }
+            throw e
+        }
+    }
+
+    private suspend fun perform(
+        nas: NasClient,
+        run: Run,
+        actions: List<SyncAction>,
+        held: List<SyncAction>,
+        onProgress: (SyncState) -> Unit,
+    ): SyncOutcome {
         var done = 0
         for (action in actions) {
+            currentCoroutineContext().ensureActive()
             onProgress(SyncState.Syncing(done, actions.size, describe(action)))
             try {
                 run.apply(action)
@@ -327,9 +347,8 @@ class SyncEngine(
         }
         run.commit()?.let { return commitFailed(run, it, actions, done) }
 
-        val held = fuse.held.map { it.toPending() }
         log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
-        return SyncOutcome.Completed(run.summary(), held, run.needsSystemDelete.toList())
+        return SyncOutcome.Completed(run.summary(), held.map { it.toPending() }, run.needsSystemDelete.toList())
     }
 
     /** Stops uploading: the NAS is full, so every further upload would fail the same way. Keeps what finished. */
@@ -370,6 +389,8 @@ class SyncEngine(
         }
         if (rows.isNotEmpty()) dao.upsertAll(rows)
     }
+
+    private data class RemoteContent(val sha256: String, val length: Long)
 
     private data class CheckInfo(val missingEverywhere: List<String> = emptyList(), val unknownOnNas: Int = 0)
 
@@ -494,7 +515,16 @@ class SyncEngine(
             log.warn(message)
         }
 
+        /** Only transfers can be cut off by a stop. The short steps always finish what they started. */
         suspend fun apply(action: SyncAction) {
+            if (action is SyncAction.Upload || action is SyncAction.Download) {
+                dispatch(action)
+            } else {
+                withContext(NonCancellable) { dispatch(action) }
+            }
+        }
+
+        private suspend fun dispatch(action: SyncAction) {
             when (action) {
                 is SyncAction.Upload -> upload(action.row)
                 is SyncAction.Download -> download(action.contentHash, action.item)
@@ -524,9 +554,16 @@ class SyncEngine(
                     val error = put.error
                     if (error is NasError.Other && error.httpCode == 412) {
                         // Already there: fine if it is this very file (an interrupted earlier sync), otherwise a clash.
-                        if (remoteSha256(path) != fullHash) {
-                            problem("${row.displayName}: a different file with that name already exists in $path's folder on the NAS; skipped.")
-                            return
+                        val there = remoteContent(path)
+                        if (there?.sha256 != fullHash) {
+                            if (there == null || !isCutOffCopy(row, there)) {
+                                problem("${row.displayName}: a different file with that name already exists in $path's folder on the NAS; skipped.")
+                                return
+                            }
+                            // An upload that was cut off left the start of this file behind. Keep it in the trash, then retry.
+                            nas.trashFile(path).orThrow()
+                            log.warn("Moved an incomplete upload to NAS .trash: $path")
+                            nas.putFile(path, upload).orThrow()
                         }
                     } else {
                         throw NasStepFailure(error)
@@ -539,13 +576,31 @@ class SyncEngine(
             log.info("Uploaded $path")
         }
 
-        private suspend fun remoteSha256(path: String): String? {
+        private suspend fun remoteContent(path: String): RemoteContent? {
             val digest = MessageDigest.getInstance("SHA-256")
-            val sink = DigestOutputStream(DiscardingOutputStream, digest)
-            return when (nas.getFile(path, sink)) {
-                is NasResult.Success -> digest.digest().toHex()
+            return when (val got = nas.getFile(path, DigestOutputStream(DiscardingOutputStream, digest))) {
+                is NasResult.Success -> RemoteContent(digest.digest().toHex(), got.value)
                 is NasResult.Failure -> null
             }
+        }
+
+        /** True when the NAS file is shorter than the local one and matches its beginning byte for byte. */
+        private suspend fun isCutOffCopy(row: MediaEntity, there: RemoteContent): Boolean {
+            if (there.length >= row.sizeBytes) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            withContext(ioDispatcher) {
+                mediaStore.openForUpload(checkNotNull(row.mediaStoreId), row.isVideo).use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var left = there.length
+                    while (left > 0) {
+                        val read = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                        left -= read
+                    }
+                }
+            }
+            return digest.digest().toHex() == there.sha256
         }
 
         private suspend fun download(hash: String, item: ManifestItem) {
@@ -660,7 +715,7 @@ class SyncEngine(
             }
         }
 
-        private suspend fun save(row: MediaEntity) = dao.upsertAll(listOf(row))
+        private suspend fun save(row: MediaEntity) = withContext(NonCancellable) { dao.upsertAll(listOf(row)) }
 
         private fun MediaEntity.toTombstone(deletedAt: Long) =
             copy(syncState = MediaSyncState.DELETED_TOMBSTONE, mediaStoreId = null, deletedAtMillis = deletedAt)
@@ -671,7 +726,9 @@ class SyncEngine(
         }
 
         /** Writes the pending manifest changes. Returns an error message, or null on success (or nothing to write). */
-        suspend fun commit(): String? {
+        suspend fun commit(): String? = withContext(NonCancellable) { writeIndex() }
+
+        private suspend fun writeIndex(): String? {
             if (changes.isEmpty()) return null
             repeat(2) { attempt ->
                 // Re-read right before writing so a change another device just made is merged, not overwritten.

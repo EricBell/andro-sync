@@ -60,6 +60,9 @@ sealed interface SyncState {
 
     data class Error(val message: String) : SyncState
 
+    /** The user stopped the sync. It stays stopped until they ask for one. [done] of [total] actions had finished. */
+    data class Stopped(val done: Int = 0, val total: Int = 0) : SyncState
+
     /**
      * The NAS ran out of space. [uploaded] files made it this run; [remaining] still need uploading.
      * Nothing was lost: the rest stays pending and uploads on a sync after space is freed.

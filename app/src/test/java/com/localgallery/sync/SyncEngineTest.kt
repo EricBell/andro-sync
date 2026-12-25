@@ -23,6 +23,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 
 /** A phone: fake MediaStore + fake Room, wired to the real repository and engine. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1126,6 +1129,73 @@ class SyncEngineTest {
     fun `NAS folders - an unreachable NAS is reported as offline`() = runTest {
         nas.reachable = false
         assertEquals(NasFolderListing.Offline, phone().engine.listFolders(nas))
+    }
+
+    @Test
+    fun `stop during an upload keeps what finished, and the next run sends the rest`() = runTest {
+        val phone = phone()
+        phone.addFile("a.jpg", 1)
+        phone.addFile("b.jpg", 2)
+        nas.hangOn = "DCIM/Camera/b.jpg"
+        // Upload order follows the content hash, so hang whichever goes second.
+        if (fastHash(bytes(2)) < fastHash(bytes(1))) nas.hangOn = "DCIM/Camera/a.jpg"
+
+        val run = launch { phone.sync(nas) }
+        runCurrent()
+        run.cancelAndJoin()
+
+        assertEquals(1, nas.manifest.items.size)
+        assertEquals(1, phone.rows().count { it.syncState == MediaSyncState.SYNCED })
+        nas.hangOn = null
+        assertEquals(1, completed(phone.sync(nas)).summary.uploaded)
+        assertEquals(2, nas.manifest.items.size)
+    }
+
+    @Test
+    fun `a cut-off upload is moved to the trash and sent again`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 3)
+        nas.hangOn = "DCIM/Camera/a.jpg"
+        nas.partialBytes = 700
+        val run = launch { phone.sync(nas) }
+        runCurrent()
+        run.cancelAndJoin()
+        assertTrue(nas.manifest.items.isEmpty())
+        nas.hangOn = null
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.uploaded)
+        assertTrue(result.summary.problems.isEmpty())
+        assertArrayEquals(file.content, nas.files["DCIM/Camera/a.jpg"])
+        assertEquals(700, nas.files.getValue(".trash/DCIM/Camera/a.jpg").size)
+    }
+
+    @Test
+    fun `a shorter file that is not the start of this one is left alone`() = runTest {
+        val phone = phone()
+        phone.addFile("a.jpg", 3)
+        nas.files["DCIM/Camera/a.jpg"] = bytes(9, 500)
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.problems.size)
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `stop during a download leaves no file behind, and the next run fetches it`() = runTest {
+        val phone = phone()
+        remotePhoto("r.jpg", seed = 7)
+        nas.hangOn = "DCIM/Camera/r.jpg"
+        val run = launch { phone.sync(nas) }
+        runCurrent()
+        run.cancelAndJoin()
+
+        assertTrue(phone.source.files.isEmpty())
+        assertTrue(phone.rows().isEmpty())
+        nas.hangOn = null
+        assertEquals(1, completed(phone.sync(nas)).summary.downloaded)
     }
 
     @Test

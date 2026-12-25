@@ -218,7 +218,7 @@ class GalleryViewModel(
             try {
                 val scanMessage = summarize(repository.refresh(fullAccess = mediaAccess.value == MediaAccess.FULL))
                 // The status pill reports how the sync went; only the device scan's own notice is worth a banner.
-                sync.sync(automatic = false)
+                sync.sync(automatic = false, userRequested = true)
                 message.value = scanMessage
             } catch (e: CancellationException) {
                 throw e
@@ -238,6 +238,10 @@ class GalleryViewModel(
     }
 
     fun onAppStop() = sync.onAppBackgrounded()
+
+    fun stopSync() = sync.stop()
+
+    fun resumeSync() = sync.resume()
 
     fun confirmHeldDeletes() = sync.confirmDeletes()
 
@@ -412,6 +416,7 @@ class GalleryViewModel(
         SyncState.Offline -> "Your NAS isn't reachable right now. Changes will sync when you're back on your home network."
         is SyncState.Error -> "Sync problem: ${state.message}"
         is SyncState.NasFull -> nasFullText(state)
+        is SyncState.Stopped -> "Sync stopped. Tap Resume on the Pictures tab to carry on."
         is SyncState.Completed ->
             state.summary.problems.firstOrNull()?.let { "${state.summary.problems.size} item(s) were skipped. First: $it" }
         else -> null

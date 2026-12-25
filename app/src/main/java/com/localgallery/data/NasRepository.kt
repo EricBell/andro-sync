@@ -79,6 +79,8 @@ class NasRepository(
 
     val lastSync: Flow<LastSync> = store.lastSync
 
+    suspend fun setSyncStopped(stopped: Boolean) = store.setSyncStopped(stopped)
+
     /** A client for the saved settings, or null if the NAS has not been set up. */
     fun client(settings: NasSettings): NasClient? = settings.toConfig()?.let(clientFactory)
 }

@@ -78,7 +78,12 @@ class NasSettingsStore(
 
     /** What the last sync ended with, for the status pill; [LastSync.atMillis] is the same value as [NasSettings.lastSyncMillis]. */
     val lastSync: Flow<LastSync> = dataStore.data.map {
-        LastSync(it[LAST_SYNC], it[LAST_SKIPPED] ?: 0, it[LAST_NOT_BACKED_UP] ?: 0)
+        LastSync(it[LAST_SYNC], it[LAST_SKIPPED] ?: 0, it[LAST_NOT_BACKED_UP] ?: 0, it[STOPPED] ?: false)
+    }
+
+    /** Whether the user stopped syncing and has not asked for it again. */
+    suspend fun setSyncStopped(stopped: Boolean) {
+        dataStore.edit { if (stopped) it[STOPPED] = true else it.remove(STOPPED) }
     }
 
     /** A finished sync: how many items it skipped, and how many are still not on the NAS (0 unless it was full). */
@@ -102,6 +107,7 @@ class NasSettingsStore(
         val LAST_SYNC = longPreferencesKey("nas_last_sync")
         val LAST_SKIPPED = intPreferencesKey("nas_last_skipped")
         val LAST_NOT_BACKED_UP = intPreferencesKey("nas_last_not_backed_up")
+        val STOPPED = booleanPreferencesKey("sync_stopped")
         val SYNCED_FOLDERS = stringSetPreferencesKey("sync_folders")
     }
 }
