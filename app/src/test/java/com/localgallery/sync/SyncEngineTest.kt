@@ -1313,6 +1313,74 @@ class SyncEngineTest {
         for (file in files) assertArrayEquals(file.content, nas.files[file.path + file.name])
     }
 
+    /** A record made from different bytes than the file now holds, with the same size and date. */
+    private suspend fun Phone.staleFile(name: String, seed: Int): FakeFile {
+        val file = addFile(name, seed)
+        repository.refresh(fullAccess = true)
+        file.content = bytes(seed + 40)
+        return file
+    }
+
+    @Test
+    fun `an out-of-date record is re-read and uploaded, deleting nothing`() = runTest {
+        val phone = phone()
+        val file = phone.staleFile("a.jpg", 1)
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.uploaded)
+        assertTrue(result.summary.problems.isEmpty())
+        assertArrayEquals(file.content, nas.files["DCIM/Camera/a.jpg"])
+        assertEquals(setOf(fastHash(file.content)), nas.manifest.items.keys)
+        assertTrue(nas.trashes.isEmpty())
+        assertTrue(phone.source.deleted.isEmpty())
+        val next = completed(phone.sync(nas))
+        assertEquals(0, next.summary.changes)
+        assertTrue(next.summary.problems.isEmpty())
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `an out-of-date record for content already known is retired without a second upload`() = runTest {
+        val phone = phone()
+        val stale = phone.staleFile("a.jpg", 1)
+        phone.addFile("b.jpg", 41) // the same bytes a.jpg holds now
+
+        completed(phone.sync(nas))
+
+        assertArrayEquals(stale.content, nas.files["DCIM/Camera/b.jpg"])
+        assertEquals(listOf("DCIM/Camera/b.jpg"), nas.mediaPuts)
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `a file that keeps changing is left for the next run`() = runTest {
+        val phone = phone()
+        val file = phone.staleFile("a.jpg", 1)
+        var seed = 60
+        phone.source.beforeHashing = { file.content = bytes(seed++) }
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.problems.size)
+        assertTrue(result.summary.problems.single().contains("not backed up"))
+        assertTrue(nas.mediaPuts.isEmpty())
+    }
+
+    @Test
+    fun `a record the NAS already has is not changed`() = runTest {
+        val phone = phone()
+        val file = phone.addFile("a.jpg", 1)
+        phone.sync(nas)
+        val before = phone.row("a.jpg")
+        file.content = bytes(41)
+        now += 1_000
+
+        completed(phone.sync(nas, SyncOptions(verifyNas = true)))
+
+        assertEquals(before.contentHash, phone.row("a.jpg").contentHash)
+    }
+
     @Test
     fun `restore - the list needs the NAS and says so when it is away`() = runTest {
         val phone = phone()

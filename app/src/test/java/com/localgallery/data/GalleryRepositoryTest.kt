@@ -95,7 +95,11 @@ class FakeMediaStoreSource : MediaStoreSource {
     override fun uriFor(mediaStoreId: Long, isVideo: Boolean) = "content://fake/${if (isVideo) "v" else "i"}/$mediaStoreId"
     override fun changes(): Flow<Unit> = emptyFlow()
 
+    /** Runs before every read for hashing, e.g. to keep changing a file. */
+    var beforeHashing: (() -> Unit)? = null
+
     override fun openForHashing(mediaStoreId: Long, isVideo: Boolean): RandomAccessSource {
+        beforeHashing?.invoke()
         opens++
         val file = files.firstOrNull { it.id == mediaStoreId } ?: throw IOException("gone")
         if (!file.readable) throw IOException("permission denied")
