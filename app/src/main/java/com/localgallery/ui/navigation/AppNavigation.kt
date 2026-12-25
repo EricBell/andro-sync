@@ -107,6 +107,7 @@ fun GalleryApp(
     var showFolders by rememberSaveable { mutableStateOf(false) }
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
     val folderSummary by folderViewModel.summary.collectAsStateWithLifecycle()
+    val nasFolderState by folderViewModel.nasState.collectAsStateWithLifecycle()
     val checkResult by viewModel.checkResult.collectAsStateWithLifecycle()
     // Android 17 needs the local-network permission before the NAS can be reached; ask when first testing.
     val appContext = LocalContext.current
@@ -274,6 +275,9 @@ fun GalleryApp(
                     } else if (showFolders) {
                         FolderSelectionScreen(
                             options = folderOptions,
+                            nasState = nasFolderState,
+                            onLoadNasFolders = folderViewModel::loadNasFolders,
+                            onSelectAllNas = folderViewModel::selectAllNasFolders,
                             bottomInset = bottomInset,
                             onBack = { showFolders = false },
                             onToggle = folderViewModel::toggle,
@@ -292,6 +296,7 @@ fun GalleryApp(
                             onOpenRecentlyDeleted = { showDeleted = true },
                             onOpenSyncLog = { showLog = true },
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
+                            bottomInset = bottomInset,
                         )
                     }
                 }

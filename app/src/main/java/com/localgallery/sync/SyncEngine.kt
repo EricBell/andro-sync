@@ -28,6 +28,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 
+/** The folders that hold files in the NAS index, for "Folders to sync". */
+sealed interface NasFolderListing {
+    /** [counts] maps a folder (`DCIM/Camera/`) to the number of files directly in it. */
+    data class Folders(val counts: Map<String, Int>) : NasFolderListing
+    data object Offline : NasFolderListing
+    data class Failed(val message: String) : NasFolderListing
+}
+
 /** A NAS call inside a sync step failed; carries the typed reason so the loop can decide what it means. */
 private class NasStepFailure(val error: NasError) : Exception(error.userMessage())
 
@@ -53,6 +61,30 @@ class SyncEngine(
 
     suspend fun run(nas: NasClient, options: SyncOptions = SyncOptions(), onProgress: (SyncState) -> Unit = {}): SyncOutcome =
         runLock.withLock { execute(nas, options, onProgress) }
+
+    /**
+     * Folders with live files in the NAS index, whatever is selected for sync. Read-only. A missing index is an
+     * empty NAS. Files copied to the NAS by hand are not in the index, so sync could not download them anyway.
+     */
+    suspend fun listFolders(nas: NasClient): NasFolderListing {
+        when (val reach = nas.checkConnection()) {
+            is NasResult.Failure ->
+                return if (reach.error.isConnectivity()) NasFolderListing.Offline else NasFolderListing.Failed(reach.error.userMessage())
+            is NasResult.Success -> Unit
+        }
+        val manifest = when (val fetched = fetchManifest(nas)) {
+            is Fetched.Ok -> fetched.manifest
+            is Fetched.Fail -> return when (val outcome = fetched.outcome) {
+                SyncOutcome.Offline -> NasFolderListing.Offline
+                else -> NasFolderListing.Failed((outcome as? SyncOutcome.Failed)?.message ?: "Could not read the NAS index.")
+            }
+        }
+        val counts = manifest.items.values
+            .filter { !it.isDeleted }
+            .groupingBy { SyncScope.normalize(it.relativePath) }
+            .eachCount()
+        return NasFolderListing.Folders(counts.filterKeys { it.isNotEmpty() })
+    }
 
     /**
      * Deleted items the NAS index knows, inside [scope], newest deletion first. Read-only. Needs the NAS because

@@ -73,6 +73,13 @@ class SyncController(
         return engine.listDeleted(checkNotNull(ready.nas), ready.scope)
     }
 
+    /** The folders the NAS has files in, for "Folders to sync". Works before any folder is selected. */
+    suspend fun loadNasFolders(): NasFolderListing {
+        val ready = nasTarget()
+        if (ready.error != null) return NasFolderListing.Failed(ready.error)
+        return engine.listFolders(checkNotNull(ready.nas))
+    }
+
     /** Restores deleted items from the NAS trash, then syncs so this phone downloads them straight away. */
     suspend fun restore(hashes: Collection<String>): RestoreResult {
         val ready = restoreTarget()
@@ -84,17 +91,24 @@ class SyncController(
 
     private class RestoreTarget(val nas: NasClient? = null, val scope: SyncScope = SyncScope.of(emptyList()), val error: String? = null)
 
-    private suspend fun restoreTarget(): RestoreTarget {
+    /** A client for the configured NAS, or why it cannot be used. */
+    private suspend fun nasTarget(): RestoreTarget {
         val settings = nasRepository.settings.first()
         hideSecrets(settings)
         if (!settings.isConfigured) return RestoreTarget(error = "Set up your NAS in Menu first.")
         if (!localNetworkAllowed()) {
             return RestoreTarget(error = "Allow local network access for this app in its settings so it can reach your NAS.")
         }
+        val nas = nasRepository.client(settings) ?: return RestoreTarget(error = "Set up your NAS in Menu first.")
+        return RestoreTarget(nas = nas)
+    }
+
+    private suspend fun restoreTarget(): RestoreTarget {
+        val target = nasTarget()
+        if (target.error != null) return target
         val folders = nasRepository.syncedFolders.first()
         if (folders.isEmpty()) return RestoreTarget(error = "Choose which folders to sync in Menu first.")
-        val nas = nasRepository.client(settings) ?: return RestoreTarget(error = "Set up your NAS in Menu first.")
-        return RestoreTarget(nas = nas, scope = SyncScope.of(folders))
+        return RestoreTarget(nas = target.nas, scope = SyncScope.of(folders))
     }
 
     /** The log must never contain the NAS address or credentials, whatever an error message happens to quote. */

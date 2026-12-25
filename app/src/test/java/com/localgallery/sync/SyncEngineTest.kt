@@ -1102,6 +1102,33 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `NAS folders - counts live files and ignores deleted ones, without writing anything`() = runTest {
+        val phone = phone()
+        remotePhoto("a.jpg", 71)
+        remotePhoto("b.jpg", 72)
+        val gone = remotePhoto("c.jpg", 73, path = "Gone/")
+        nas.manifest = nas.manifest.copy(items = nas.manifest.items + (gone to nas.manifest.items.getValue(gone).copy(isDeleted = true)))
+        val putsBefore = nas.puts.size
+
+        val listing = phone.engine.listFolders(nas)
+
+        assertEquals(NasFolderListing.Folders(mapOf("DCIM/Camera/" to 2)), listing)
+        assertEquals(putsBefore, nas.puts.size)
+        assertTrue(phone.source.created.isEmpty())
+    }
+
+    @Test
+    fun `NAS folders - a missing index is an empty list`() = runTest {
+        assertEquals(NasFolderListing.Folders(emptyMap()), phone().engine.listFolders(nas))
+    }
+
+    @Test
+    fun `NAS folders - an unreachable NAS is reported as offline`() = runTest {
+        nas.reachable = false
+        assertEquals(NasFolderListing.Offline, phone().engine.listFolders(nas))
+    }
+
+    @Test
     fun `restore - the list needs the NAS and says so when it is away`() = runTest {
         val phone = phone()
         phone.uploadAndDelete("a.jpg", 500)
