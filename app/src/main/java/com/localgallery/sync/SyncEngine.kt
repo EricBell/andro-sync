@@ -627,12 +627,21 @@ class SyncEngine(
             }
         }
 
-        private suspend fun upload(row: MediaEntity) {
+        /** Hashes claimed by repaired records this run, so two identical stale files are not both uploaded. */
+        private val repaired = HashSet<String>()
+
+        private suspend fun upload(row: MediaEntity, mayRepair: Boolean = true) {
             val id = checkNotNull(row.mediaStoreId)
             // The file must still be the one we scanned, or its hash (its identity) would be wrong on the NAS.
-            val current = withContext(ioDispatcher) { mediaStore.openForHashing(id, row.isVideo).use { hasher.fastHash(it) } }
+            val (current, size) = fingerprint(id, row.isVideo)
             if (current != row.contentHash) {
-                problem("${row.displayName} changed while syncing; it will be picked up on the next sync.")
+                // A record the NAS has never seen can simply be read again; any other is left as it is.
+                val neverOnNas = row.syncState == MediaSyncState.PENDING_UPLOAD && row.contentHash !in base.items
+                if (mayRepair && neverOnNas && fingerprint(id, row.isVideo).first == current) {
+                    repair(row, current, size)
+                } else {
+                    problem("${row.displayName} changed while syncing, so it was not backed up; it will be tried again next sync.")
+                }
                 return
             }
             val fullHash = withContext(ioDispatcher) { mediaStore.openForUpload(id, row.isVideo).use { hasher.fullHash(it) } }
@@ -664,6 +673,31 @@ class SyncEngine(
             save(row.copy(syncState = MediaSyncState.SYNCED))
             synchronized(changes) { uploaded++ }
             log.info("Uploaded $path")
+        }
+
+        private suspend fun fingerprint(id: Long, isVideo: Boolean): Pair<String, Long> = withContext(ioDispatcher) {
+            mediaStore.openForHashing(id, isVideo).use { hasher.fastHash(it) to it.size }
+        }
+
+        /**
+         * The record no longer describes the file, although its size and date gave the scan no reason to read it
+         * again (for example it was first read with its location data hidden). Replace the record and upload. The old
+         * one is kept as a tombstone the NAS never knew, so nothing is deleted anywhere.
+         */
+        private suspend fun repair(stale: MediaEntity, hash: String, size: Long) {
+            val retired = stale.toTombstone(clock()).copy(syncState = MediaSyncState.DELETED_TOMBSTONE)
+            // Content already known (another copy, or claimed just now): keep that record and only retire this one.
+            val first = synchronized(repaired) { repaired.add(hash) }
+            if (!first || dao.get(hash) != null) {
+                save(retired)
+                log.info("Re-read ${stale.displayName}: its record was out of date, and this content is already known.")
+                return
+            }
+            val fresh = stale.copy(contentHash = hash, sizeBytes = size)
+            withContext(NonCancellable) { dao.upsertAll(listOf(retired, fresh)) }
+            log.info("Re-read ${stale.displayName}: its record was out of date.")
+            // If the NAS index already lists this content, the next sync matches them up without uploading.
+            if (base.items[hash]?.isDeleted != false) upload(fresh, mayRepair = false)
         }
 
         private suspend fun remoteContent(path: String): RemoteContent? {
