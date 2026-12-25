@@ -98,4 +98,28 @@ class FolderOptionsTest {
         val result = FolderOptions.selectAll(setOf("Download/", "DCIM/"), onNas.keys)
         assertEquals(setOf("Download/", "DCIM/", "Movies/"), result)
     }
+
+    private fun selectAllOf(albumList: List<Album>, nas: Map<String, Int>?): List<com.localgallery.ui.settings.FolderOption> {
+        val listed = FolderOptions.build(albumList, emptySet(), nas).map { it.path }
+        return FolderOptions.build(albumList, FolderOptions.selectAll(emptySet(), listed), nas)
+    }
+
+    @Test
+    fun `select all ticks every row for device folders, NAS folders and both`() {
+        assertTrue(FolderOptions.allSelected(selectAllOf(albums, null)))
+        assertTrue(FolderOptions.allSelected(selectAllOf(emptyList(), onNas)))
+        assertTrue(FolderOptions.allSelected(selectAllOf(albums, onNas)))
+    }
+
+    @Test
+    fun `select all stores a parent once, not its subfolders`() {
+        val result = FolderOptions.selectAll(emptySet(), listOf("DCIM/", "DCIM/Camera/", "Movies/"))
+        assertEquals(setOf("DCIM/", "Movies/"), result)
+    }
+
+    @Test
+    fun `not all selected when a row is unticked or nothing is listed`() {
+        assertFalse(FolderOptions.allSelected(FolderOptions.build(albums, setOf("Pictures/"))))
+        assertFalse(FolderOptions.allSelected(emptyList()))
+    }
 }

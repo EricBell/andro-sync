@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -21,6 +22,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,13 +42,27 @@ fun FolderSelectionScreen(
     options: List<FolderOption>,
     nasState: NasFolderState,
     onLoadNasFolders: () -> Unit,
-    onSelectAllNas: () -> Unit,
+    onSelectAll: () -> Unit,
+    onClearAll: () -> Unit,
     bottomInset: Dp,
     onBack: () -> Unit,
     onToggle: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(Unit) { onLoadNasFolders() }
+    var confirmSelectAll by rememberSaveable { mutableStateOf(false) }
+    if (confirmSelectAll) {
+        val count = options.count { !it.isGroup }
+        AlertDialog(
+            onDismissRequest = { confirmSelectAll = false },
+            title = { Text(if (count == 1) "Select 1 folder?" else "Select all $count folders?") },
+            text = { Text("The next sync uploads every photo and video in them to your NAS, and downloads any it has for them.") },
+            confirmButton = {
+                TextButton(onClick = { confirmSelectAll = false; onSelectAll() }) { Text("Select all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSelectAll = false }) { Text("Cancel") } },
+        )
+    }
     Column(modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
         Row(Modifier.padding(start = 4.dp, top = 8.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(GalleryIcons.Back, contentDescription = "Back") }
@@ -61,9 +80,13 @@ fun FolderSelectionScreen(
         if (nasNote != null) {
             Text(nasNote, color = GalleryColors.Dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
-        if (!nasState.folders.isNullOrEmpty()) {
-            TextButton(onClick = onSelectAllNas, modifier = Modifier.padding(horizontal = 8.dp)) {
-                Text("Select all NAS folders")
+        if (options.isNotEmpty()) {
+            val all = FolderOptions.allSelected(options)
+            TextButton(
+                onClick = { if (all) onClearAll() else confirmSelectAll = true },
+                modifier = Modifier.padding(horizontal = 8.dp),
+            ) {
+                Text(if (all) "Clear all" else "Select all")
             }
         }
         if (options.isEmpty()) {
