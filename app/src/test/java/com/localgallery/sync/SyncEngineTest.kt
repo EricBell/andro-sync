@@ -26,6 +26,9 @@ import org.junit.Test
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.advanceTimeBy
 
 /** A phone: fake MediaStore + fake Room, wired to the real repository and engine. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1196,6 +1199,118 @@ class SyncEngineTest {
         assertTrue(phone.rows().isEmpty())
         nas.hangOn = null
         assertEquals(1, completed(phone.sync(nas)).summary.downloaded)
+    }
+
+    private fun Phone.photos(count: Int) = (1..count).map { addFile("p$it.jpg", it) }
+
+    @Test
+    fun `parallel uploads - never more than three at once, each sent and indexed once`() = runTest {
+        val phone = phone()
+        phone.photos(8)
+        nas.uploadGate = CompletableDeferred()
+        val run = async { phone.sync(nas) }
+        runCurrent()
+        assertEquals(3, nas.uploadsInFlight)
+
+        nas.uploadGate!!.complete(Unit)
+
+        assertEquals(8, completed(run.await()).summary.uploaded)
+        assertEquals(3, nas.mostUploadsInFlight)
+        assertEquals(8, nas.mediaPuts.toSet().size)
+        assertEquals(8, nas.mediaPuts.size)
+        assertEquals(8, nas.manifest.items.size)
+        assertEquals(1L, nas.manifest.revision)
+    }
+
+    @Test
+    fun `parallel uploads - the index is saved every 100 files`() = runTest {
+        val phone = phone()
+        phone.photos(205)
+
+        completed(phone.sync(nas))
+
+        assertEquals(205, nas.manifest.items.size)
+        assertEquals(3L, nas.manifest.revision)
+    }
+
+    @Test
+    fun `parallel uploads - finished files are saved after 60 seconds while others are still going`() = runTest {
+        val phone = phone()
+        phone.photos(3)
+        nas.hangOn = "DCIM/Camera/p1.jpg"
+        val run = launch { phone.sync(nas) }
+        runCurrent()
+        assertTrue(nas.manifest.items.isEmpty())
+
+        now += 60_000
+        advanceTimeBy(60_001)
+
+        assertEquals(2, nas.manifest.items.size)
+        run.cancelAndJoin()
+    }
+
+    @Test
+    fun `parallel uploads - one failure does not stop the others`() = runTest {
+        val phone = phone()
+        phone.photos(5)
+        nas.files["DCIM/Camera/p2.jpg"] = bytes(99)
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(4, result.summary.uploaded)
+        assertEquals(1, result.summary.problems.size)
+    }
+
+    @Test
+    fun `parallel uploads - a full NAS starts nothing new and counts what is waiting`() = runTest {
+        val phone = phone()
+        phone.photos(8)
+        nas.roomForMediaPuts = 1
+        nas.uploadGate = CompletableDeferred()
+        val run = async { phone.sync(nas) }
+        runCurrent()
+
+        nas.uploadGate!!.complete(Unit)
+
+        assertEquals(SyncOutcome.NasFull(uploaded = 1, remaining = 7), run.await())
+        assertEquals(1, nas.manifest.items.size)
+        assertTrue(nas.uploadsStarted <= 4)
+    }
+
+    @Test
+    fun `parallel uploads - a lost connection keeps finished files and resumes the rest`() = runTest {
+        val phone = phone()
+        phone.photos(8)
+        nas.dropAfterTransfers = 2
+
+        val cut = phone.sync(nas)
+
+        assertTrue(cut is SyncOutcome.Interrupted)
+        nas.reachable = true
+        nas.dropAfterTransfers = null
+        completed(phone.sync(nas))
+        assertEquals(8, nas.manifest.items.size)
+    }
+
+    @Test
+    fun `parallel uploads - stop cancels all of them and repairs every cut-off file`() = runTest {
+        val phone = phone()
+        val files = phone.photos(5)
+        nas.hangAllUploads = true
+        nas.partialBytes = 700
+        val run = launch { phone.sync(nas) }
+        runCurrent()
+        assertEquals(3, nas.uploadsInFlight)
+
+        run.cancelAndJoin()
+
+        assertEquals(0, nas.uploadsInFlight)
+        nas.hangAllUploads = false
+        val result = completed(phone.sync(nas))
+        assertEquals(5, result.summary.uploaded)
+        assertTrue(result.summary.problems.isEmpty())
+        assertEquals(3, nas.trashes.size)
+        for (file in files) assertArrayEquals(file.content, nas.files[file.path + file.name])
     }
 
     @Test

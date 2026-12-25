@@ -30,6 +30,11 @@ import kotlinx.serialization.SerializationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** The folders that hold files in the NAS index, for "Folders to sync". */
 sealed interface NasFolderListing {
@@ -316,6 +321,17 @@ class SyncEngine(
         }
     }
 
+    /** Why a run stopped before the end of its plan. The first reason wins. */
+    private sealed interface Halt {
+        data object ConnectionLost : Halt
+        data object NasFull : Halt
+        data class IndexNotSaved(val message: String) : Halt
+    }
+
+    /**
+     * Runs the plan: everything except uploads and deletes one at a time, then uploads [PARALLEL_UPLOADS] at a time,
+     * then deletes. Once something halts the run nothing new is started; uploads already running finish.
+     */
     private suspend fun perform(
         nas: NasClient,
         run: Run,
@@ -323,46 +339,110 @@ class SyncEngine(
         held: List<SyncAction>,
         onProgress: (SyncState) -> Unit,
     ): SyncOutcome {
+        val halt = AtomicReference<Halt?>(null)
+        val lock = Any()
         var done = 0
-        for (action in actions) {
+        var uploadsHandled = 0
+        fun report(action: SyncAction) = synchronized(lock) { onProgress(SyncState.Syncing(done, actions.size, describe(action))) }
+
+        suspend fun saveIndexIfDue() {
+            if (run.saveDue()) run.commit()?.let { halt.compareAndSet(null, Halt.IndexNotSaved(it)) }
+        }
+
+        suspend fun step(action: SyncAction) {
             currentCoroutineContext().ensureActive()
-            onProgress(SyncState.Syncing(done, actions.size, describe(action)))
+            report(action)
             try {
                 run.apply(action)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NasStepFailure) {
-                if (e.error.isConnectivity()) return interrupted(run, done, actions.size)
-                if (e.error is NasError.InsufficientStorage) return nasFull(run, actions, done)
+                if (e.error.isConnectivity()) {
+                    halt.compareAndSet(null, Halt.ConnectionLost)
+                    return
+                }
+                if (e.error is NasError.InsufficientStorage) {
+                    halt.compareAndSet(null, Halt.NasFull)
+                    return
+                }
                 run.problem("${nameOf(action)}: ${e.message}")
-                if (connectionLost(nas)) return interrupted(run, done, actions.size)
+                if (connectionLost(nas)) {
+                    halt.compareAndSet(null, Halt.ConnectionLost)
+                    return
+                }
             } catch (e: Exception) {
                 run.problem("${nameOf(action)}: ${e.message ?: e.javaClass.simpleName}")
-                if (connectionLost(nas)) return interrupted(run, done, actions.size)
+                if (connectionLost(nas)) {
+                    halt.compareAndSet(null, Halt.ConnectionLost)
+                    return
+                }
             }
-            done++
-            if (run.pendingChanges >= COMMIT_EVERY) {
-                run.commit()?.let { return commitFailed(run, it, actions, done) }
+            synchronized(lock) {
+                done++
+                if (action is SyncAction.Upload) {
+                    uploadsHandled++
+                    onProgress(SyncState.Syncing(done, actions.size, describe(action)))
+                }
+            }
+            saveIndexIfDue()
+        }
+
+        val uploads = actions.filterIsInstance<SyncAction.Upload>()
+        val (deletes, others) = actions.filter { it !is SyncAction.Upload }.partition { it.isDelete }
+        coroutineScope {
+            // Saves on time even while a large file is still uploading.
+            val timer = launch {
+                while (true) {
+                    delay(COMMIT_INTERVAL_MS)
+                    saveIndexIfDue()
+                }
+            }
+            for (action in others) {
+                if (halt.get() != null) break
+                step(action)
+            }
+            val queue = ConcurrentLinkedQueue<SyncAction>(uploads)
+            coroutineScope {
+                repeat(minOf(PARALLEL_UPLOADS, uploads.size)) {
+                    launch {
+                        while (halt.get() == null) step(queue.poll() ?: break)
+                    }
+                }
+            }
+            for (action in deletes) {
+                if (halt.get() != null) break
+                step(action)
+            }
+            timer.cancel()
+        }
+
+        val waiting = uploads.size - uploadsHandled
+        return when (val reason = halt.get()) {
+            Halt.ConnectionLost -> interrupted(run, done, actions.size)
+            Halt.NasFull -> nasFull(run, done, actions.size, waiting)
+            is Halt.IndexNotSaved -> commitFailed(run, reason.message, waiting)
+            null -> {
+                val failed = run.commit()
+                if (failed != null) {
+                    commitFailed(run, failed, waiting)
+                } else {
+                    log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
+                    SyncOutcome.Completed(run.summary(), held.map { it.toPending() }, run.needsSystemDelete.toList())
+                }
             }
         }
-        run.commit()?.let { return commitFailed(run, it, actions, done) }
-
-        log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
-        return SyncOutcome.Completed(run.summary(), held.map { it.toPending() }, run.needsSystemDelete.toList())
     }
 
     /** Stops uploading: the NAS is full, so every further upload would fail the same way. Keeps what finished. */
-    private suspend fun nasFull(run: Run, actions: List<SyncAction>, done: Int): SyncOutcome {
-        val remaining = actions.drop(done).count { it is SyncAction.Upload }
-        log.error("The NAS is out of storage space after $done of ${actions.size} actions; $remaining uploads are waiting.")
+    private suspend fun nasFull(run: Run, done: Int, total: Int, remaining: Int): SyncOutcome {
+        log.error("The NAS is out of storage space after $done of $total actions; $remaining uploads are waiting.")
         run.commitQuietly()
         return SyncOutcome.NasFull(run.summary().uploaded, remaining)
     }
 
     /** The index could not be written: say "NAS full" when that is why, otherwise report the failure as it is. */
-    private fun commitFailed(run: Run, message: String, actions: List<SyncAction>, done: Int): SyncOutcome {
+    private fun commitFailed(run: Run, message: String, remaining: Int): SyncOutcome {
         if (!run.storageFull) return SyncOutcome.Failed(message)
-        val remaining = actions.drop(done).count { it is SyncAction.Upload }
         log.error("The NAS is out of storage space; the sync index could not be saved. $message")
         return SyncOutcome.NasFull(run.summary().uploaded, remaining)
     }
@@ -498,7 +578,17 @@ class SyncEngine(
         private var deletedLocally = 0
         private var trashedOnNas = 0
 
-        val pendingChanges: Int get() = changes.size
+        private var lastSaveMillis = clock()
+
+        /** One index write at a time. */
+        private val saving = Mutex()
+
+        /** Enough has finished, or waited long enough, that the index should be written. */
+        fun saveDue(): Boolean = synchronized(changes) {
+            changes.isNotEmpty() && (changes.size >= COMMIT_EVERY || clock() - lastSaveMillis >= COMMIT_INTERVAL_MS)
+        }
+
+        private fun record(hash: String, item: ManifestItem) = synchronized(changes) { changes[hash] = item }
 
         fun summary() = SyncSummary(
             uploaded, downloaded, movedOnNas, movedLocally, deletedLocally, trashedOnNas, problems.toList(),
@@ -507,11 +597,11 @@ class SyncEngine(
 
         /** Queues the index entry for a restored file; written by [commit]. */
         fun recordRestore(hash: String, item: ManifestItem) {
-            changes[hash] = item
+            record(hash, item)
         }
 
         fun problem(message: String) {
-            problems += message
+            synchronized(problems) { problems += message }
             log.warn(message)
         }
 
@@ -570,9 +660,9 @@ class SyncEngine(
                     }
                 }
             }
-            changes[row.contentHash] = row.toManifestItem(row.updatedAtMillis, fullHash)
+            record(row.contentHash, row.toManifestItem(row.updatedAtMillis, fullHash))
             save(row.copy(syncState = MediaSyncState.SYNCED))
-            uploaded++
+            synchronized(changes) { uploaded++ }
             log.info("Uploaded $path")
         }
 
@@ -657,7 +747,7 @@ class SyncEngine(
         private suspend fun moveRemote(row: MediaEntity, item: ManifestItem) {
             val to = row.relativePath + row.displayName
             nas.moveFile(item.remotePath, to).orThrow()
-            changes[row.contentHash] = item.copy(relativePath = row.relativePath, displayName = row.displayName, updatedAtMillis = row.updatedAtMillis)
+            record(row.contentHash, item.copy(relativePath = row.relativePath, displayName = row.displayName, updatedAtMillis = row.updatedAtMillis))
             save(row.copy(syncState = MediaSyncState.SYNCED))
             movedOnNas++
             log.info("Moved on NAS: ${item.remotePath} -> $to")
@@ -683,7 +773,7 @@ class SyncEngine(
                 is NasResult.Failure -> if (result.error !is NasError.NotFound) throw NasStepFailure(result.error)
             }
             val deletedAt = row.deletedAtMillis ?: clock()
-            changes[row.contentHash] = item.copy(isDeleted = true, updatedAtMillis = deletedAt)
+            record(row.contentHash, item.copy(isDeleted = true, updatedAtMillis = deletedAt))
             save(row.toTombstone(deletedAt))
             trashedOnNas++
             log.info("Moved to NAS .trash: ${item.remotePath}")
@@ -726,10 +816,12 @@ class SyncEngine(
         }
 
         /** Writes the pending manifest changes. Returns an error message, or null on success (or nothing to write). */
-        suspend fun commit(): String? = withContext(NonCancellable) { writeIndex() }
+        suspend fun commit(): String? = withContext(NonCancellable) { saving.withLock { writeIndex() } }
 
         private suspend fun writeIndex(): String? {
-            if (changes.isEmpty()) return null
+            // Uploads can finish while the index is being written; those stay queued for the next write.
+            val batch = synchronized(changes) { LinkedHashMap(changes) }
+            if (batch.isEmpty()) return null
             repeat(2) { attempt ->
                 // Re-read right before writing so a change another device just made is merged, not overwritten.
                 val fresh = when (val fetched = fetchManifest(nas)) {
@@ -737,7 +829,7 @@ class SyncEngine(
                     is Fetched.Fail -> return (fetched.outcome as? SyncOutcome.Failed)?.message ?: "Could not reach the NAS to save the sync index."
                 }
                 val merged = LinkedHashMap(fresh.items)
-                for ((hash, item) in changes) {
+                for ((hash, item) in batch) {
                     val current = merged[hash]
                     if (current == null || item.updatedAtMillis >= current.updatedAtMillis) merged[hash] = item
                 }
@@ -755,7 +847,10 @@ class SyncEngine(
                 val check = (fetchManifest(nas) as? Fetched.Ok)?.manifest
                 if (check != null && check.revision == next.revision) {
                     base = next
-                    changes.clear()
+                    synchronized(changes) {
+                        for ((hash, item) in batch) if (changes[hash] == item) changes.remove(hash)
+                        lastSaveMillis = clock()
+                    }
                     return null
                 }
                 log.warn("The NAS sync index changed while saving (attempt ${attempt + 1}); retrying.")
@@ -803,7 +898,9 @@ class SyncEngine(
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     private companion object {
-        const val COMMIT_EVERY = 20
+        const val COMMIT_EVERY = 100
+        const val COMMIT_INTERVAL_MS = 60_000L
+        const val PARALLEL_UPLOADS = 3
         const val MAX_NAME_TRIES = 20
     }
 }

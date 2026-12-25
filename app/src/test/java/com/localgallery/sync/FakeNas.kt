@@ -9,6 +9,7 @@ import com.localgallery.data.remote.NasResult
 import com.localgallery.data.remote.NasUpload
 import java.io.OutputStream
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
 
 /** In-memory NAS that records every call, so tests can assert what sync did (and did not) do. */
 class FakeNas : NasClient {
@@ -44,6 +45,15 @@ class FakeNas : NasClient {
 
     /** A media transfer of this path never finishes. An upload leaves its first [partialBytes] behind first. */
     var hangOn: String? = null
+
+    /** Like [hangOn], for every media upload. */
+    var hangAllUploads = false
+
+    /** Holds each media upload here until it completes, to have several in flight. */
+    var uploadGate: CompletableDeferred<Unit>? = null
+    var uploadsInFlight = 0
+    var mostUploadsInFlight = 0
+    var uploadsStarted = 0
     var partialBytes = 0
     private var transfers = 0
 
@@ -72,16 +82,25 @@ class FakeNas : NasClient {
     override suspend fun putFile(relativePath: String, upload: NasUpload, overwrite: Boolean): NasResult<Unit> {
         if (!reachable) return offline()
         val isManifest = relativePath == ManifestCodec.PATH
+        if (!isManifest) {
+            uploadsStarted++
+            mostUploadsInFlight = maxOf(mostUploadsInFlight, ++uploadsInFlight)
+            try {
+                uploadGate?.await()
+                if (relativePath == hangOn || hangAllUploads) {
+                    if (partialBytes > 0) files[relativePath] = upload.open().use { it.readBytes() }.copyOf(partialBytes)
+                    awaitCancellation()
+                }
+            } finally {
+                uploadsInFlight--
+            }
+        }
         if (!isManifest) failMediaPutWith?.let { onMediaPutFailed?.invoke(); return NasResult.Failure(it) }
         if (!isManifest) roomForMediaPuts?.let { if (acceptedMediaPuts >= it) return NasResult.Failure(NasError.InsufficientStorage) }
         if (isManifest && manifestFull) return NasResult.Failure(NasError.InsufficientStorage)
         if (isManifest) beforeManifestPut?.invoke()
         if (!isManifest) onMediaPut?.invoke()
         if (!overwrite && relativePath in files) return NasResult.Failure(NasError.Other("exists", 412))
-        if (relativePath == hangOn) {
-            if (partialBytes > 0) files[relativePath] = upload.open().use { it.readBytes() }.copyOf(partialBytes)
-            awaitCancellation()
-        }
         files[relativePath] = upload.open().use { it.readBytes() }
         puts += relativePath
         if (!isManifest) { acceptedMediaPuts++; countTransfer() }
