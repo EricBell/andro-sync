@@ -1,9 +1,15 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+// The app version lives in version.properties (see CLAUDE.md "Versioning").
+val versionFile = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
+val (major, minor, patch) = listOf("major", "minor", "patch").map { versionFile.getProperty(it).trim().toInt() }
 
 android {
     namespace = "com.localgallery"
@@ -18,8 +24,8 @@ android {
         applicationId = "com.localgallery"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = major * 10_000 + minor * 100 + patch
+        versionName = "$major.$minor.$patch"
     }
 
     buildTypes {
@@ -35,6 +41,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

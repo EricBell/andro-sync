@@ -296,6 +296,7 @@ fun GalleryApp(
                             onOpenRecentlyDeleted = { showDeleted = true },
                             onOpenSyncLog = { showLog = true },
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
+                            bottomInset = bottomInset,
                         )
                     }
                 }

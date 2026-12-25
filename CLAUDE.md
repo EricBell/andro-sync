@@ -21,6 +21,14 @@ A native Android gallery app (Kotlin, Jetpack Compose, Material 3) for a perso
 
 ---
 
+## Versioning
+The version is `Major.Minor.Patch` and lives in `version.properties`; the build reads it and the Menu page shows it. Update it as part of the change itself:
+- **Minor:** add 1 for every new feature or fix (each issue), and reset Patch to 0.
+- **Patch:** add 1 for each later small change that smooths problems in the feature or fix being worked on.
+- **Major:** change only when the owner says so.
+
+---
+
 ## Architecture Rules (Strict)
 1. **Clean separation of layers:** UI (`ui/`) never talks directly to `MediaStore`, Room, or OkHttp. All data flows through repositories (`data/`), and sync logic lives exclusively in `sync/`.
 2. **Identity by Content Hash, NOT Path:**
