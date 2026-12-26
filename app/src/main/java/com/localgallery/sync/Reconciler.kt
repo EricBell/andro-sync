@@ -1,5 +1,7 @@
 package com.localgallery.sync
 
+import com.localgallery.data.MoveKey
+import com.localgallery.data.MoveSide
 import com.localgallery.data.local.MediaEntity
 import com.localgallery.data.local.MediaSyncState
 import com.localgallery.data.remote.ManifestItem
@@ -47,6 +49,14 @@ sealed interface SyncAction {
     }
 
     val isDelete: Boolean get() = this is DeleteLocal || this is TrashRemote
+
+    /** What this moves and where to, or null if it is not a move. The move limit counts these. */
+    val moveKey: MoveKey?
+        get() = when (this) {
+            is MoveLocal -> MoveKey(contentHash, MoveSide.DEVICE, item.relativePath + item.displayName)
+            is MoveRemote -> MoveKey(contentHash, MoveSide.NAS, row.relativePath + row.displayName)
+            else -> null
+        }
 }
 
 /**
@@ -161,5 +171,19 @@ object DeleteFuse {
         val unconfirmed = deletes.filter { it.contentHash !in approved }
         val tripped = unconfirmed.size > MAX_FILES || unconfirmed.size > libraryCount * MAX_FRACTION
         return if (tripped) Result(confirmed, unconfirmed) else Result(deletes, emptyList())
+    }
+}
+
+/**
+ * The same idea for moves: if one run would move more than [MAX_FILES] files that nobody has agreed to, all of
+ * those are held for the user to preview. Unlike deletes there is no percentage limit.
+ */
+object MoveFuse {
+    const val MAX_FILES = 10
+
+    /** The moves to hold back, out of everything in [plan]. */
+    fun held(plan: List<SyncAction>, approved: Set<MoveKey>): List<SyncAction> {
+        val unapproved = plan.filter { action -> action.moveKey.let { it != null && it !in approved } }
+        return if (unapproved.size > MAX_FILES) unapproved else emptyList()
     }
 }

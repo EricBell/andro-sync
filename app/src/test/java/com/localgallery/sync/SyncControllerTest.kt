@@ -91,6 +91,32 @@ class SyncControllerTest {
     }
 
     @Test
+    fun `held moves wait for Move, and Not now moves nothing`() = runBlocking {
+        setUpLibrary()
+        source.files.clear()
+        val files = (1..11).map { i -> FakeFile(i.toLong(), "$i.jpg", "DCIM/Camera/", ByteArray(2_000) { (it * i + i).toByte() }) }
+        source.files += files
+        val controller = controller()
+        controller.sync(userRequested = true)
+        files.forEach { it.path = "DCIM/Trip/" }
+
+        controller.sync(userRequested = true)
+        assertEquals(11, controller.heldMoves.value.size)
+        assertTrue(controller.movePreview.value)
+
+        controller.declineMoves()
+        assertTrue(!controller.movePreview.value)
+        assertTrue(nas.moves.isEmpty())
+        controller.reviewMoves()
+        assertTrue(controller.movePreview.value)
+
+        controller.confirmMoves()
+        withTimeout(5_000) { while (nas.moves.size < 11 || controller.isRunning) delay(10) }
+        assertTrue(controller.heldMoves.value.isEmpty())
+        assertTrue(!controller.movePreview.value)
+    }
+
+    @Test
     fun `stop with nothing running changes nothing`() = runBlocking {
         setUpLibrary()
 

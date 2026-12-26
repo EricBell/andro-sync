@@ -1,9 +1,21 @@
 package com.localgallery.sync
 
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SyncPillTest {
+    @Test
+    fun `held moves are shown once a sync is at rest, and tapping reviews them`() {
+        val waiting = SyncPills.of(SyncState.Idle, LastSync(atMillis = 0), 0, heldMoves = 12)
+        assertEquals("12 move(s) waiting for your OK", waiting.text)
+        assertTrue(waiting.reviewsMoves)
+
+        assertFalse(SyncPills.of(SyncState.Checking, LastSync(), 0, heldMoves = 12).reviewsMoves)
+        assertFalse(SyncPills.of(SyncState.Idle, LastSync(stopped = true), 0, heldMoves = 12).reviewsMoves)
+    }
+
     private val now = 10_000_000L
     private val none = LastSync()
 

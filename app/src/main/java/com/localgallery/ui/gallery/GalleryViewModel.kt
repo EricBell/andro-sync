@@ -128,6 +128,8 @@ class GalleryViewModel(
                     if (s.uploaded == 0) "Everything in your chosen folders is on the NAS."
                     else "${s.uploaded} file(s) were copied to the NAS.",
                 )
+                val waiting = sync.heldMoves.value.size
+                if (waiting > 0) add("$waiting move(s) are waiting for your OK.")
                 if (s.missingEverywhere.isNotEmpty()) {
                     add(
                         "${s.missingEverywhere.size} file(s) are missing from the NAS and are not on this phone, " +
@@ -207,7 +209,11 @@ class GalleryViewModel(
         }
     }
 
-    val uiState: StateFlow<GalleryUiState> = combine(browse, status, sync.state, sync.lastSync, minuteTicker) { b, s, syncState, last, _ ->
+    private val pill = combine(sync.state, sync.lastSync, sync.heldMoves, minuteTicker) { syncState, last, held, _ ->
+        SyncPills.of(syncState, last, System.currentTimeMillis(), held.size)
+    }
+
+    val uiState: StateFlow<GalleryUiState> = combine(browse, status, pill) { b, s, syncPill ->
         GalleryUiState(
             sections = b.sections,
             folders = b.folders,
@@ -219,7 +225,7 @@ class GalleryViewModel(
             loaded = s.loaded,
             message = s.message,
             limitedAccess = s.limitedAccess,
-            pill = SyncPills.of(syncState, last, System.currentTimeMillis()),
+            pill = syncPill,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GalleryUiState())
 
@@ -283,6 +289,15 @@ class GalleryViewModel(
     fun confirmHeldDeletes() = sync.confirmDeletes()
 
     fun dismissHeldDeletes() = sync.dismissDeleteConfirmation()
+
+    val heldMoves = sync.heldMoves
+    val movePreview = sync.movePreview
+
+    fun confirmHeldMoves() = sync.confirmMoves()
+
+    fun declineHeldMoves() = sync.declineMoves()
+
+    fun reviewHeldMoves() = sync.reviewMoves()
 
     fun onSystemDeleteResult(approved: Boolean) = sync.onSystemDeleteResult(approved)
 

@@ -4,6 +4,7 @@ import com.localgallery.data.FakeFile
 import com.localgallery.data.FakeMediaDao
 import com.localgallery.data.FakeMediaStoreSource
 import com.localgallery.data.GalleryRepository
+import com.localgallery.data.MoveSide
 import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaEntity
 import com.localgallery.data.local.MediaSyncState
@@ -1647,5 +1648,199 @@ class SyncEngineTest {
         assertTrue(outcome.summary.problems.single().contains("Android would not keep that name"))
         assertTrue(phone.engine.conflicts.conflicts.value.isEmpty())
         assertTrue(phone.source.files.isEmpty())
+    }
+
+    // ---- the move limit (issue #66) ----
+
+    /** A synced library of [size] photos, [count] of which another device then moved on the NAS. */
+    private suspend fun TestScope.movedOnNas(count: Int, size: Int = count): Phone {
+        val phone = phone()
+        val files = phone.library(size)
+        phone.sync(nas)
+        for (file in files.take(count)) {
+            val hash = fastHash(file.content)
+            val item = nas.manifest.items.getValue(hash)
+            nas.files["Pictures/Trip/${file.name}"] = nas.files.remove("DCIM/Camera/${file.name}")!!
+            nas.manifest = nas.manifest.copy(
+                revision = nas.manifest.revision + 1,
+                items = nas.manifest.items +
+                    (hash to item.copy(relativePath = "Pictures/Trip/", updatedAtMillis = item.updatedAtMillis + 5_000)),
+            )
+        }
+        now += 10_000
+        return phone
+    }
+
+    @Test
+    fun `ten moves run without asking and eleven are all held`() = runTest {
+        val ten = completed(movedOnNas(10).sync(nas))
+        assertEquals(10, ten.summary.movedLocally)
+        assertTrue(ten.heldMoves.isEmpty())
+
+        nas.files.clear()
+        val phone = movedOnNas(11)
+        val eleven = completed(phone.sync(nas))
+
+        assertEquals(0, eleven.summary.movedLocally)
+        assertEquals(11, eleven.heldMoves.size)
+        assertTrue(phone.source.moves.isEmpty())
+        val held = eleven.heldMoves.first { it.fromName == "IMG_1.jpg" }
+        assertEquals(MoveSide.DEVICE, held.side)
+        assertEquals("DCIM/Camera/", held.fromFolder)
+        assertEquals("Pictures/Trip/", held.toFolder)
+    }
+
+    @Test
+    fun `held moves leave uploads and downloads running and change nothing else`() = runTest {
+        val phone = movedOnNas(11)
+        phone.addFile("new.jpg", 90)
+        remotePhoto("theirs.jpg", seed = 91)
+        val moved = nas.manifest.items.filterValues { it.relativePath == "Pictures/Trip/" }
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(1, result.summary.uploaded)
+        assertEquals(1, result.summary.downloaded)
+        assertEquals(11, result.heldMoves.size)
+        assertEquals(moved, nas.manifest.items.filterValues { it.relativePath == "Pictures/Trip/" })
+        assertTrue(phone.source.files.none { it.path == "Pictures/Trip/" })
+    }
+
+    @Test
+    fun `a first sync holds a large move too`() = runTest {
+        val phone = phone()
+        phone.library(11)
+        for (i in 1..11) remotePhoto("IMG_$i.jpg", seed = i + 1, path = "Pictures/Trip/")
+
+        val result = completed(phone.sync(nas, SyncOptions(allowDeletes = false)))
+
+        assertEquals(11, result.heldMoves.size)
+        assertTrue(phone.source.moves.isEmpty())
+        assertTrue(nas.mediaPuts.isEmpty())
+        assertTrue(nas.mediaGets.isEmpty())
+    }
+
+    @Test
+    fun `confirming runs exactly the previewed moves without transferring the files`() = runTest {
+        val phone = movedOnNas(11, size = 15)
+        val held = completed(phone.sync(nas)).heldMoves
+        val putsBefore = nas.mediaPuts.size
+
+        phone.engine.approveMoves(held.map { it.key })
+        val result = completed(phone.sync(nas))
+
+        assertEquals(11, result.summary.movedLocally)
+        assertTrue(result.heldMoves.isEmpty())
+        assertEquals(putsBefore, nas.mediaPuts.size)
+        assertTrue(nas.mediaGets.isEmpty())
+        assertEquals(4, phone.source.files.count { it.path == "DCIM/Camera/" })
+        assertTrue(phone.repository.moveApprovals.all().isEmpty())
+    }
+
+    @Test
+    fun `without confirmation the same moves are offered again and nothing changes`() = runTest {
+        val phone = movedOnNas(11)
+        val first = completed(phone.sync(nas)).heldMoves
+        val manifest = nas.manifest
+        val rows = phone.rows()
+
+        val second = completed(phone.sync(nas)).heldMoves
+
+        assertEquals(first, second)
+        assertEquals(manifest, nas.manifest)
+        assertEquals(rows.toSet(), phone.rows().toSet())
+        assertTrue(phone.source.moves.isEmpty())
+    }
+
+    @Test
+    fun `an approval does not cover a destination that changed afterwards`() = runTest {
+        val phone = movedOnNas(11)
+        phone.engine.approveMoves(completed(phone.sync(nas)).heldMoves.map { it.key })
+        // Before the approved run, the other device moves all of them again.
+        for ((hash, item) in nas.manifest.items) {
+            nas.files["Pictures/Other/${item.displayName}"] = nas.files.remove(item.remotePath)!!
+            nas.manifest = nas.manifest.copy(
+                revision = nas.manifest.revision + 1,
+                items = nas.manifest.items +
+                    (hash to item.copy(relativePath = "Pictures/Other/", updatedAtMillis = item.updatedAtMillis + 5_000)),
+            )
+        }
+        now += 10_000
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(11, result.heldMoves.size)
+        assertTrue(phone.source.moves.isEmpty())
+    }
+
+    @Test
+    fun `moves made in the app reach the NAS without asking`() = runTest {
+        val phone = phone()
+        val files = phone.library(15)
+        phone.sync(nas)
+        now += 1_000
+        phone.repository.moveItems(files.map { fastHash(it.content) }, "Pictures/Trip/")
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(15, result.summary.movedOnNas)
+        assertTrue(result.heldMoves.isEmpty())
+    }
+
+    @Test
+    fun `many moves made outside the app are held before they reach the NAS`() = runTest {
+        val phone = phone()
+        val files = phone.library(15)
+        phone.sync(nas)
+        now += 1_000
+        files.forEach { it.path = "Pictures/Trip/" }
+
+        val result = completed(phone.sync(nas))
+
+        assertEquals(15, result.heldMoves.count { it.side == MoveSide.NAS })
+        assertTrue(nas.moves.isEmpty())
+        assertTrue(nas.manifest.items.values.all { it.relativePath == "DCIM/Camera/" })
+    }
+
+    @Test
+    fun `an approved run that loses the NAS finishes later without asking again`() = runTest {
+        val phone = phone()
+        val files = phone.library(25)
+        phone.sync(nas)
+        now += 1_000
+        files.forEach { it.path = "Pictures/Trip/" }
+        phone.engine.approveMoves(completed(phone.sync(nas)).heldMoves.map { it.key })
+        nas.dropAfterMoves = 3
+        assertTrue(phone.sync(nas) is SyncOutcome.Interrupted)
+        nas.dropAfterMoves = null
+        nas.reachable = true
+
+        val result = completed(phone.sync(nas))
+
+        assertTrue(result.heldMoves.isEmpty())
+        assertEquals(25, nas.moves.size)
+    }
+
+    @Test
+    fun `held deletes and held moves are confirmed separately`() = runTest {
+        val phone = movedOnNas(11, size = 30)
+        val items = nas.manifest.items.filterValues { it.relativePath == "DCIM/Camera/" }.entries.take(11)
+        nas.manifest = nas.manifest.copy(
+            revision = nas.manifest.revision + 1,
+            items = nas.manifest.items + items.associate { it.key to it.value.copy(isDeleted = true, updatedAtMillis = now) },
+        )
+        val both = completed(phone.sync(nas))
+        assertEquals(11, both.heldDeletes.size)
+        assertEquals(11, both.heldMoves.size)
+
+        val deletesOnly = completed(
+            phone.sync(nas, SyncOptions(approvedDeletes = both.heldDeletes.map { it.contentHash }.toSet())),
+        )
+        assertEquals(11, deletesOnly.summary.deletedLocally)
+        assertEquals(11, deletesOnly.heldMoves.size)
+        assertEquals(0, deletesOnly.summary.movedLocally)
+
+        phone.engine.approveMoves(deletesOnly.heldMoves.map { it.key })
+        assertEquals(11, completed(phone.sync(nas)).summary.movedLocally)
     }
 }

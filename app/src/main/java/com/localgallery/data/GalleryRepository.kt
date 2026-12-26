@@ -100,6 +100,8 @@ class GalleryRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val fingerprints: FingerprintStore = FingerprintStore(),
+    /** Moves sync may make without asking; the ones made here are added as they happen. */
+    val moveApprovals: MoveApprovals = MoveApprovals(),
 ) {
     private val scanMutex = Mutex()
 
@@ -320,7 +322,11 @@ class GalleryRepository(
                 updatedAtMillis = now,
             )
         }
-        if (changed.isNotEmpty()) dao.upsertAll(changed)
+        if (changed.isNotEmpty()) {
+            dao.upsertAll(changed)
+            // The user chose these, so the move limit does not hold them when sync repeats them on the NAS.
+            moveApprovals.add(changed.map { MoveKey(it.contentHash, MoveSide.NAS, it.relativePath + it.displayName) })
+        }
         MoveOutcome(moved = changed.size, renamed = renamed, alreadyThere = alreadyThere, failed = failed)
     }
 
