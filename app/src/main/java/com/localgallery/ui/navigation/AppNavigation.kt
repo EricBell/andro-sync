@@ -98,6 +98,7 @@ fun GalleryApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val albumSort by viewModel.albumSort.collectAsStateWithLifecycle()
+    val mode by viewModel.mode.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
@@ -210,6 +211,8 @@ fun GalleryApp(
                 } else when (tab) {
                     Tab.Pictures -> GalleryScreen(
                         state = state,
+                        mode = mode,
+                        onModeChange = viewModel::setMode,
                         columns = columns,
                         bottomInset = bottomInset,
                         onRefresh = viewModel::pullToRefresh,
