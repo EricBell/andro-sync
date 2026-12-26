@@ -1,5 +1,11 @@
 package com.localgallery.ui.folders
 
+import com.localgallery.ui.gallery.MediaImage
+import com.localgallery.data.prefs.AlbumSort
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -60,7 +66,7 @@ fun AlbumNameDialog(from: Album?, library: List<MediaItem>, onDone: (path: Strin
                 )
                 problem?.let { Text(it, color = GalleryColors.Warn, fontSize = 13.sp) }
                 Text(
-                    if (from == null) "Next, choose the photos to move into it." else OTHER_DEVICE_NOTE,
+                    if (from == null) "The selected files are moved into it." else OTHER_DEVICE_NOTE,
                     color = GalleryColors.Dim,
                     fontSize = 13.sp,
                 )
@@ -68,7 +74,7 @@ fun AlbumNameDialog(from: Album?, library: List<MediaItem>, onDone: (path: Strin
         },
         confirmButton = {
             TextButton(onClick = { path?.let(onDone) }, enabled = path != null && !unchanged && problem == null) {
-                Text(if (from == null) "Choose photos" else "Rename")
+                Text(if (from == null) "Create and move" else "Rename")
             }
         },
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
@@ -113,6 +119,51 @@ fun MoveAlbumDialog(album: Album, albums: List<Album>, library: List<MediaItem>,
         confirmButton = {
             TextButton(onClick = { path?.let(onDone) }, enabled = path != null && problem == null) { Text("Move") }
         },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+/** Which album to move [chosen] into: one of those Android allows for them, or a new one. */
+@Composable
+fun AlbumPickerDialog(chosen: List<MediaItem>, albums: List<Album>, library: List<MediaItem>, onPick: (path: String) -> Unit, onCancel: () -> Unit) {
+    var naming by remember { mutableStateOf(false) }
+    if (naming) {
+        AlbumNameDialog(from = null, library = library, onDone = onPick, onCancel = { naming = false })
+        return
+    }
+    val places = remember(albums, chosen) {
+        val roots = MoveTargets.allowedRoots(chosen)
+        sortAlbums(albums.filter { MoveTargets.isAllowed(it.relativePath, roots) }, AlbumSort.NAME)
+    }
+    val parents = remember(albums) { parentLabels(albums) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(if (chosen.size == 1) "Move 1 item to…" else "Move ${chosen.size} items to…") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                item {
+                    Text(
+                        "+ New album",
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().clickable { naming = true }.padding(vertical = 12.dp),
+                    )
+                }
+                items(places, key = { it.relativePath }) { album ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onPick(album.relativePath) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MediaImage(album.cover.uri, null, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(album.name, fontSize = 15.sp)
+                            parents[album.relativePath]?.let { Text(it, fontSize = 13.sp, color = GalleryColors.Dim) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
     )
 }

@@ -20,7 +20,15 @@ class ViewPrefsStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[ALBUM_SORT] = sort.name }
     }
 
+    /** The album that "Move to" goes to until another is chosen, as its folder path; null if none yet. */
+    val currentAlbum: Flow<String?> = dataStore.data.map { it[CURRENT_ALBUM] }
+
+    suspend fun setCurrentAlbum(path: String?) {
+        dataStore.edit { if (path == null) it.remove(CURRENT_ALBUM) else it[CURRENT_ALBUM] = path }
+    }
+
     private companion object {
+        val CURRENT_ALBUM = stringPreferencesKey("current_album")
         val ALBUM_SORT = stringPreferencesKey("album_sort")
     }
 }

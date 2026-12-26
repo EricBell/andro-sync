@@ -62,6 +62,9 @@ object AlbumEdits {
     }
 }
 
+/** A finished move into an album. [foldersBefore] is set if Folders to sync was changed for it. */
+data class AlbumMove(val outcome: MoveOutcome, val foldersBefore: Set<String>? = null)
+
 /** Carries album changes out: moves the files, then keeps Folders to sync pointing at them. */
 class AlbumEditor(private val gallery: GalleryRepository, private val nas: NasRepository) {
 
@@ -84,15 +87,38 @@ class AlbumEditor(private val gallery: GalleryRepository, private val nas: NasRe
         return total
     }
 
-    /** Makes the album [path] out of the chosen items. It is synced if any of them was. */
-    suspend fun create(path: String, hashes: Set<String>): MoveOutcome {
-        val chosen = gallery.items.first().filter { it.contentHash in hashes }
+    /**
+     * True if moving these items into the existing album [path] would stop syncing some of them, because the album
+     * is not in Folders to sync and they are. The user is asked first.
+     */
+    suspend fun leavesSync(path: String, hashes: Set<String>): Boolean {
+        val library = gallery.items.first()
+        val scope = SyncScope.of(nas.syncedFolders.first())
+        return !scope.contains(path) && AlbumEdits.itemsUnder(library, path).isNotEmpty() &&
+            library.any { it.contentHash in hashes && scope.contains(it.relativePath) }
+    }
+
+    /**
+     * Moves the chosen items into the album [path]. A new album is added to Folders to sync if any of them was
+     * synced; an existing one only when [syncAlbum] says so, since that also uploads what it already holds.
+     */
+    suspend fun moveInto(path: String, hashes: Set<String>, syncAlbum: Boolean = false): AlbumMove {
+        val library = gallery.items.first()
         val before = nas.syncedFolders.first()
         val scope = SyncScope.of(before)
-        val add = !scope.contains(path) && chosen.any { scope.contains(it.relativePath) }
+        val isNew = AlbumEdits.itemsUnder(library, path).isEmpty()
+        val add = !scope.contains(path) &&
+            (syncAlbum || isNew && library.any { it.contentHash in hashes && scope.contains(it.relativePath) })
         if (add) nas.setSyncedFolders(before + path)
         val outcome = gallery.moveItems(hashes, path)
         if (add && outcome.moved == 0) nas.setSyncedFolders(before)
+        return AlbumMove(outcome, foldersBefore = before.takeIf { add && outcome.moved > 0 })
+    }
+
+    /** Takes a move back, including anything it added to Folders to sync. */
+    suspend fun undo(move: AlbumMove): MoveOutcome {
+        val outcome = gallery.moveBack(move.outcome.movedFrom)
+        if (outcome.failed.isEmpty()) move.foldersBefore?.let { nas.setSyncedFolders(it) }
         return outcome
     }
 }

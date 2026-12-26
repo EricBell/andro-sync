@@ -83,7 +83,12 @@ data class MoveOutcome(
     /** Items already in the target folder; nothing to do. */
     val alreadyThere: Int = 0,
     val failed: List<String> = emptyList(),
+    /** Where each moved item came from, so the move can be undone. */
+    val movedFrom: List<FilePlace> = emptyList(),
 )
+
+/** A folder and name an item had. */
+data class FilePlace(val contentHash: String, val relativePath: String, val displayName: String)
 
 fun folderNameOf(relativePath: String): String =
     relativePath.trimEnd('/').substringAfterLast('/').ifEmpty { "Internal storage" }
@@ -294,15 +299,25 @@ class GalleryRepository(
     suspend fun moveItems(hashes: Collection<String>, targetPath: String): MoveOutcome = scanMutex.withLock {
         val target = MoveTargets.normalize(targetPath)
             ?: return@withLock MoveOutcome(failed = listOf("That is not a valid folder name."))
+        relocate(hashes.distinct().map { FilePlace(it, target, "") })
+    }
+
+    /** Puts moved items back in the folders, and under the names, they came from. */
+    suspend fun moveBack(places: List<FilePlace>): MoveOutcome = scanMutex.withLock { relocate(places) }
+
+    /** Moves each item to its place; an empty name keeps the one it has. The caller holds [scanMutex]. */
+    private suspend fun relocate(places: List<FilePlace>): MoveOutcome {
         val now = clock()
-        val taken = dao.getAllLinked()
-            .filter { !it.syncState.isDeleted && it.relativePath == target }
-            .mapTo(HashSet()) { it.displayName }
+        val taken = HashMap<String, MutableSet<String>>()
+        val linked = dao.getAllLinked()
         val changed = ArrayList<MediaEntity>()
+        val movedFrom = ArrayList<FilePlace>()
         val failed = ArrayList<String>()
         var renamed = 0
         var alreadyThere = 0
-        for (hash in hashes.distinct()) {
+        for (place in places) {
+            val hash = place.contentHash
+            val target = place.relativePath
             val row = dao.get(hash) ?: continue
             val id = row.mediaStoreId
             if (id == null || row.syncState.isDeleted) continue
@@ -310,7 +325,11 @@ class GalleryRepository(
                 alreadyThere++
                 continue
             }
-            val name = MoveTargets.uniqueName(row.displayName, taken)
+            val names = taken.getOrPut(target) {
+                linked.filter { !it.syncState.isDeleted && it.relativePath == target }.mapTo(HashSet()) { it.displayName }
+            }
+            val wanted = place.displayName.ifEmpty { row.displayName }
+            val name = MoveTargets.uniqueName(wanted, names)
             try {
                 mediaStore.move(id, row.isVideo, target, name)
             } catch (e: CancellationException) {
@@ -319,8 +338,9 @@ class GalleryRepository(
                 failed += "${row.displayName}: ${e.message ?: e.javaClass.simpleName}"
                 continue
             }
-            taken += name
-            if (name != row.displayName) renamed++
+            names += name
+            if (name != wanted) renamed++
+            movedFrom += FilePlace(hash, row.relativePath, row.displayName)
             changed += row.copy(
                 relativePath = target,
                 displayName = name,
@@ -333,7 +353,7 @@ class GalleryRepository(
             // The user chose these, so the move limit does not hold them when sync repeats them on the NAS.
             moveApprovals.add(changed.map { MoveKey(it.contentHash, MoveSide.NAS, it.relativePath + it.displayName) })
         }
-        MoveOutcome(moved = changed.size, renamed = renamed, alreadyThere = alreadyThere, failed = failed)
+        return MoveOutcome(changed.size, renamed, alreadyThere, failed, movedFrom)
     }
 
     /**

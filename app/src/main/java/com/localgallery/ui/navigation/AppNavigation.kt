@@ -1,5 +1,8 @@
 package com.localgallery.ui.navigation
 
+import kotlinx.coroutines.delay
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,11 +60,12 @@ import com.localgallery.data.MoveTargets
 import com.localgallery.data.folderNameOf
 import com.localgallery.ui.folders.AlbumAction
 import com.localgallery.ui.folders.AlbumNameDialog
+import com.localgallery.ui.folders.AlbumPickerDialog
 import com.localgallery.ui.folders.MoveAlbumDialog
 import com.localgallery.ui.gallery.MovePreviewDialog
 import com.localgallery.ui.gallery.DeleteItemsDialog
 import com.localgallery.ui.gallery.GalleryScreen
-import com.localgallery.ui.gallery.MoveItemsDialog
+import com.localgallery.ui.gallery.SyncAlbumDialog
 import com.localgallery.ui.compare.COMPARE_COUNT
 import com.localgallery.ui.compare.CheckScreen
 import com.localgallery.ui.compare.CompareScreen
@@ -86,6 +90,8 @@ import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
 import com.localgallery.ui.viewer.ViewerScreen
 
+private const val MOVE_NOTICE_MS = 10_000L
+
 /** A delete or move the user started and has not confirmed yet. [fromViewer] means it is for the open photo. */
 private data class PendingEdit(
     val move: Boolean,
@@ -95,6 +101,7 @@ private data class PendingEdit(
     val allChecked: Boolean = false,
     /** Set when a whole album is being deleted. */
     val albumName: String? = null,
+    val albumPath: String? = null,
 )
 
 enum class Tab(val label: String, val icon: ImageVector) {
@@ -145,9 +152,11 @@ fun GalleryApp(
     var selectionDetails by remember { mutableStateOf<List<MediaItem>?>(null) }
     var pendingEdit by remember { mutableStateOf<PendingEdit?>(null) }
     var showFolders by rememberSaveable { mutableStateOf(false) }
-    var namingNewAlbum by rememberSaveable { mutableStateOf(false) }
     var albumAction by remember { mutableStateOf<Pair<Album, AlbumAction>?>(null) }
-    val newAlbum by viewModel.newAlbum.collectAsStateWithLifecycle()
+    val currentAlbum by viewModel.currentAlbum.collectAsStateWithLifecycle()
+    val currentAlbumName = currentAlbum?.let { folderNameOf(it) }
+    val moveNotice by viewModel.moveNotice.collectAsStateWithLifecycle()
+    val syncQuestion by viewModel.syncQuestion.collectAsStateWithLifecycle()
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
     val folderSummary by folderViewModel.summary.collectAsStateWithLifecycle()
     val nasFolderState by folderViewModel.nasState.collectAsStateWithLifecycle()
@@ -238,6 +247,26 @@ fun GalleryApp(
     val visible = state.visibleItems
     val viewerIndex = viewerHash?.let { hash -> visible.indexOfFirst { it.contentHash == hash } } ?: -1
 
+    /** In the viewer with a folder filter, a moved photo leaves the list, so step to its neighbour first. */
+    fun move(hashes: Set<String>, path: String, fromViewer: Boolean) {
+        if (fromViewer && state.selectedFolder != null && state.selectedFolder != path) {
+            val index = visible.indexOfFirst { it.contentHash in hashes }
+            viewerHash = (visible.getOrNull(index + 1) ?: visible.getOrNull(index - 1))?.contentHash
+        }
+        viewModel.moveToAlbum(hashes, path)
+    }
+
+    /** One tap to the current album; the picker if there is none yet, or Android will not have these there. */
+    fun moveToCurrent(hashes: Set<String>, fromViewer: Boolean) {
+        val roots = MoveTargets.allowedRoots(library.filter { it.contentHash in hashes })
+        val target = currentAlbum
+        if (target != null && MoveTargets.isAllowed(target, roots)) {
+            move(hashes, target, fromViewer)
+        } else {
+            pendingEdit = PendingEdit(move = true, hashes = hashes, fromViewer = fromViewer)
+        }
+    }
+
     // The open item vanished (e.g. deleted on the device while viewing): leave the viewer.
     LaunchedEffect(viewerHash, viewerIndex) {
         if (viewerHash != null && viewerIndex < 0) viewerHash = null
@@ -275,8 +304,8 @@ fun GalleryApp(
                         onStopSync = viewModel::stopSync,
                         onResumeSync = viewModel::resumeSync,
                         onReviewMoves = viewModel::reviewHeldMoves,
-                        newAlbumName = newAlbum?.let { folderNameOf(it) },
-                        onCreateAlbum = viewModel::createAlbum,
+                        currentAlbumName = currentAlbumName,
+                        onChangeAlbum = { pendingEdit = PendingEdit(move = true, hashes = state.selection, fromViewer = false) },
                         onOpen = { viewerHash = it.contentHash },
                         onStartSelecting = viewModel::startSelecting,
                         onLongPress = { viewModel.enterSelection(it.contentHash) },
@@ -290,7 +319,7 @@ fun GalleryApp(
                         onShareSelection = {
                             context.shareMedia(visible.filter { it.contentHash in state.selection })
                         },
-                        onMoveSelection = { pendingEdit = PendingEdit(move = true, hashes = state.selection, fromViewer = false) },
+                        onMoveSelection = { moveToCurrent(state.selection, false) },
                         onDeleteSelection = { pendingEdit = PendingEdit(move = false, hashes = state.selection, fromViewer = false) },
                         onSelectionDetails = { selectionDetails = visible.filter { it.contentHash in state.selection } },
                         onCompareSelection = {
@@ -314,7 +343,6 @@ fun GalleryApp(
                             viewModel.selectFolder(it.relativePath)
                             tab = Tab.Pictures
                         },
-                        onNewAlbum = { if (state.limitedAccess) onOpenAppSettings() else namingNewAlbum = true },
                         onAlbumAction = { album, action ->
                             // With only some photos shared, part of a folder would be left behind.
                             if (state.limitedAccess) {
@@ -325,6 +353,7 @@ fun GalleryApp(
                                     hashes = AlbumEdits.itemsUnder(library, album.relativePath).map { it.contentHash }.toSet(),
                                     fromViewer = false,
                                     albumName = album.name,
+                                    albumPath = album.relativePath,
                                 )
                             } else {
                                 albumAction = album to action
@@ -413,7 +442,9 @@ fun GalleryApp(
                 startIndex = viewerIndex,
                 onClose = { viewerHash = null },
                 onDelete = { pendingEdit = PendingEdit(move = false, hashes = setOf(it.contentHash), fromViewer = true) },
-                onMove = { pendingEdit = PendingEdit(move = true, hashes = setOf(it.contentHash), fromViewer = true) },
+                onMove = { moveToCurrent(setOf(it.contentHash), true) },
+                currentAlbumName = currentAlbumName,
+                onChangeAlbum = { pendingEdit = PendingEdit(move = true, hashes = setOf(it.contentHash), fromViewer = true) },
                 loadMetadata = viewModel::metadata,
             )
         }
@@ -492,20 +523,33 @@ fun GalleryApp(
         }
     }
 
-    selectionDetails?.let { DetailsSheet(it, viewModel::metadata, onDismiss = { selectionDetails = null }) }
-
-    if (namingNewAlbum) {
-        AlbumNameDialog(
-            from = null,
-            library = library,
-            onDone = { path ->
-                namingNewAlbum = false
-                viewModel.startNewAlbum(path)
-                tab = Tab.Pictures
-            },
-            onCancel = { namingNewAlbum = false },
+    syncQuestion?.let { question ->
+        SyncAlbumDialog(
+            albumName = folderNameOf(question.path),
+            onSync = { viewModel.answerSyncQuestion(true) },
+            onDoNotSync = { viewModel.answerSyncQuestion(false) },
+            onCancel = viewModel::cancelSyncQuestion,
         )
     }
+
+    // Over everything, the viewer included, so Undo is always in reach.
+    moveNotice?.let { notice ->
+        LaunchedEffect(notice) {
+            delay(MOVE_NOTICE_MS)
+            viewModel.dismissMoveNotice()
+        }
+        Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 64.dp, start = 16.dp, end = 16.dp)) {
+            Surface(shape = RoundedCornerShape(20.dp), color = GalleryColors.CardHigh, modifier = Modifier.align(Alignment.TopCenter)) {
+                Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(notice.text, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false).padding(vertical = 8.dp))
+                    if (notice.move != null) TextButton(onClick = viewModel::undoMove) { Text("Undo") }
+                    TextButton(onClick = viewModel::dismissMoveNotice) { Text("Dismiss") }
+                }
+            }
+        }
+    }
+
+    selectionDetails?.let { DetailsSheet(it, viewModel::metadata, onDismiss = { selectionDetails = null }) }
 
     albumAction?.let { (album, action) ->
         val onDone = { path: String ->
@@ -521,14 +565,13 @@ fun GalleryApp(
 
     pendingEdit?.let { edit ->
         if (edit.move) {
-            val chosen = visible.filter { it.contentHash in edit.hashes }
-            MoveItemsDialog(
-                count = edit.hashes.size,
+            AlbumPickerDialog(
+                chosen = library.filter { it.contentHash in edit.hashes },
                 albums = albums,
-                roots = MoveTargets.allowedRoots(chosen),
-                onMove = { path ->
+                library = library,
+                onPick = { path ->
                     pendingEdit = null
-                    viewModel.moveItems(edit.hashes, path)
+                    move(edit.hashes, path, edit.fromViewer)
                 },
                 onCancel = { pendingEdit = null },
             )
@@ -547,6 +590,7 @@ fun GalleryApp(
                         viewerHash = (visible.getOrNull(index + 1) ?: visible.getOrNull(index - 1))?.contentHash
                     }
                     viewModel.deleteItems(edit.hashes)
+                    edit.albumPath?.let(viewModel::forgetAlbum)
                 },
                 onCancel = { pendingEdit = null },
             )

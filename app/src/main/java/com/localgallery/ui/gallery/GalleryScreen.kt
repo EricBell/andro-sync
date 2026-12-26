@@ -105,9 +105,9 @@ fun GalleryScreen(
     onStopSync: () -> Unit,
     onResumeSync: () -> Unit,
     onReviewMoves: () -> Unit,
-    /** Name of the album being made while photos are chosen for it, otherwise null. */
-    newAlbumName: String?,
-    onCreateAlbum: () -> Unit,
+    /** The album "Move to" goes to, or null before one has been chosen. */
+    currentAlbumName: String?,
+    onChangeAlbum: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -155,26 +155,21 @@ fun GalleryScreen(
                     // Keyed on the access level: thumbnails that failed to load while access was limited would
                     // otherwise stay blank after the user allows all, because finished requests are not retried.
                     else -> key(state.limitedAccess) {
-                        MediaGrid(state, columns, bottomInset, onOpen, onLongPress, onToggleSelect)
+                        // The selection bar grows a line for the album, so the last row needs more room then.
+                        MediaGrid(state, columns, if (state.selecting) bottomInset + 56.dp else bottomInset, onOpen, onLongPress, onToggleSelect)
                     }
                 }
             }
         }
 
-        if (state.selecting && newAlbumName != null) {
-            NewAlbumBar(
-                newAlbumName,
-                state.selection.size,
-                onCreateAlbum,
-                onExitSelection,
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp),
-            )
-        } else if (state.selecting) {
+        if (state.selecting) {
             SelectionBar(
                 mode = mode,
                 count = state.selection.size,
                 onShare = onShareSelection,
                 onMove = onMoveSelection,
+                currentAlbumName = currentAlbumName,
+                onChangeAlbum = onChangeAlbum,
                 onDelete = onDeleteSelection,
                 onDetails = onSelectionDetails,
                 onCompare = onCompareSelection,
@@ -472,24 +467,14 @@ private fun MessageBanner(message: String, onDismiss: () -> Unit) {
     }
 }
 
-/** Takes the selection bar's place while the user is choosing photos for a new album. */
-@Composable
-private fun NewAlbumBar(name: String, count: Int, onCreate: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Choose photos for \"$name\"", fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
-            TextButton(onClick = onCancel) { Text("Cancel") }
-            TextButton(onClick = onCreate, enabled = count > 0) { Text("Move here") }
-        }
-    }
-}
-
 @Composable
 private fun SelectionBar(
     mode: GalleryMode,
     count: Int,
     onShare: () -> Unit,
     onMove: () -> Unit,
+    currentAlbumName: String?,
+    onChangeAlbum: () -> Unit,
     onDelete: () -> Unit,
     onDetails: () -> Unit,
     onCompare: () -> Unit,
@@ -498,7 +483,23 @@ private fun SelectionBar(
 ) {
     val enabled = count > 0
     Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (SelectionActionKind.MOVE in mode.actions) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onMove, enabled = enabled, modifier = Modifier.weight(1f, fill = false)) {
+                    Icon(GalleryIcons.Folder, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text(
+                        if (currentAlbumName == null) "  Move to album" else "  Move to \"$currentAlbumName\"",
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                if (currentAlbumName != null) {
+                    TextButton(onClick = onChangeAlbum, enabled = enabled) { Text("Change album") }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             mode.actions.forEach { action ->
                 when (action) {
                     SelectionActionKind.CHECK_DUPLICATES ->
@@ -506,11 +507,12 @@ private fun SelectionBar(
                     SelectionActionKind.COMPARE ->
                         SelectionAction(GalleryIcons.Compare, "Compare", count in COMPARE_COUNT, onCompare)
                     SelectionActionKind.SHARE -> SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)
-                    SelectionActionKind.MOVE -> SelectionAction(GalleryIcons.Folder, "Move", enabled, onMove)
+                    SelectionActionKind.MOVE -> Unit // the line above
                     SelectionActionKind.DELETE -> SelectionAction(GalleryIcons.Delete, "Delete", enabled, onDelete)
                     SelectionActionKind.DETAILS -> SelectionAction(GalleryIcons.Info, "Details", enabled, onDetails)
                 }
             }
+        }
         }
     }
 }

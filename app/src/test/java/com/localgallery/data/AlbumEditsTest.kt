@@ -114,7 +114,7 @@ class AlbumEditsTest {
         gallery.refresh()
         val items = gallery.items.first()
 
-        editor.create("Pictures/Best/", items.map { it.contentHash }.toSet())
+        editor.moveInto("Pictures/Best/", items.map { it.contentHash }.toSet())
 
         assertEquals(setOf("DCIM/", "Pictures/Best/"), nas.syncedFolders.first())
         assertTrue(source.files.all { it.path == "Pictures/Best/" })
@@ -126,9 +126,44 @@ class AlbumEditsTest {
         nas.setSyncedFolders(setOf("DCIM/"))
         gallery.refresh()
 
-        editor.create("Pictures/Best/", gallery.items.first().map { it.contentHash }.toSet())
+        editor.moveInto("Pictures/Best/", gallery.items.first().map { it.contentHash }.toSet())
 
         assertEquals(setOf("DCIM/"), nas.syncedFolders.first())
+    }
+
+    @Test
+    fun `an unsynced existing album is asked about, and synced only if chosen`() = runBlocking {
+        add(1, "DCIM/Camera/")
+        add(2, "Pictures/Old/")
+        nas.setSyncedFolders(setOf("DCIM/"))
+        gallery.refresh()
+        val camera = setOf(gallery.items.first().single { it.relativePath == "DCIM/Camera/" }.contentHash)
+
+        assertTrue(editor.leavesSync("Pictures/Old/", camera))
+        assertFalse(editor.leavesSync("Pictures/New/", camera))
+        editor.moveInto("Pictures/Old/", camera)
+        assertEquals(setOf("DCIM/"), nas.syncedFolders.first())
+    }
+
+    @Test
+    fun `undo puts files, names and folders back and the NAS ends up as before`() = runBlocking {
+        val one = add(1, "DCIM/Camera/")
+        add(2, "Pictures/Old/").name = "1.jpg"
+        nas.setSyncedFolders(setOf("DCIM/"))
+        gallery.refresh()
+        engine.run(server)
+        val camera = setOf(gallery.items.first().single { it.relativePath == "DCIM/Camera/" }.contentHash)
+        val move = editor.moveInto("Pictures/Old/", camera, syncAlbum = true)
+        assertEquals("1 (1).jpg", one.name)
+        sync()
+
+        editor.undo(move)
+        sync()
+
+        assertEquals("DCIM/Camera/", one.path)
+        assertEquals("1.jpg", one.name)
+        assertEquals(setOf("DCIM/"), nas.syncedFolders.first())
+        assertNotNull(server.files["DCIM/Camera/1.jpg"])
     }
 
     @Test

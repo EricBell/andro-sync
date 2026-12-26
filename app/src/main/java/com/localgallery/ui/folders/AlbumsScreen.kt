@@ -67,7 +67,6 @@ fun AlbumsScreen(
     columns: Int,
     bottomInset: Dp,
     onOpenAlbum: (Album) -> Unit,
-    onNewAlbum: () -> Unit,
     onAlbumAction: (Album, AlbumAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,7 +90,6 @@ fun AlbumsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Albums", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onNewAlbum) { Text("New album") }
             SortMenu(sort, onSortChange)
         }
         OutlinedTextField(
