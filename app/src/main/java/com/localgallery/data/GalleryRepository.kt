@@ -13,6 +13,7 @@ import com.localgallery.sync.SystemDeleteItem
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -296,6 +297,105 @@ class GalleryRepository(
         }
         if (changed.isNotEmpty()) dao.upsertAll(changed)
         MoveOutcome(moved = changed.size, renamed = renamed, alreadyThere = alreadyThere, failed = failed)
+    }
+
+    /**
+     * Finds files that are byte-for-byte copies of one the app shows. The fast hash only narrows the search; a file
+     * is listed only when its full SHA-256 equals that of the kept copy. Changes nothing.
+     */
+    suspend fun findDuplicates(onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): DuplicateScan = withContext(ioDispatcher) {
+        if (!mediaStore.canReadOriginals()) return@withContext DuplicateScan(allowed = false)
+        val errors = ArrayList<String>()
+        fun <T> attempt(s: ScannedMedia, read: () -> T): T? = try {
+            read()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errors += "${s.relativePath}${s.displayName}: ${e.message ?: e.javaClass.simpleName}"
+            null
+        }
+
+        // Only files of equal size can be identical.
+        val sameSize = mediaStore.queryAll().groupBy { it.sizeBytes to it.isVideo }.values.filter { it.size > 1 }.flatten()
+        val alike = sameSize
+            .mapNotNull { s ->
+                ensureActive()
+                attempt(s) { mediaStore.openForHashing(s.mediaStoreId, s.isVideo).use { hasher.fastHash(it) } }?.let { it to s }
+            }
+            .groupBy({ it.first }, { it.second })
+            .filterValues { it.size > 1 }
+
+        val total = alike.values.sumOf { it.size }
+        var done = 0
+        fun fullHashOf(s: ScannedMedia): String? {
+            ensureActive()
+            onProgress(done++, total)
+            return attempt(s) { mediaStore.openOriginal(s.mediaStoreId, s.isVideo).use { hasher.fullHash(it) } }
+        }
+
+        val extras = ArrayList<ExtraCopy>()
+        for ((hash, files) in alike) {
+            val row = dao.get(hash)?.takeUnless { it.syncState.isDeleted } ?: continue
+            val kept = files.firstOrNull { it.mediaStoreId == row.mediaStoreId } ?: continue
+            val keptFull = fullHashOf(kept) ?: continue
+            for (file in files) {
+                // Two entries for one path would be one file on disk: removing "the other" would remove the kept one.
+                if (file.mediaStoreId == kept.mediaStoreId) continue
+                if (file.relativePath == kept.relativePath && file.displayName == kept.displayName) continue
+                if (fullHashOf(file) != keptFull) continue
+                extras += ExtraCopy(
+                    hash, file.mediaStoreId, file.isVideo, file.displayName, file.relativePath, file.sizeBytes,
+                    file.lastModifiedMillis, kept.mediaStoreId, kept.displayName, kept.relativePath, kept.lastModifiedMillis,
+                )
+            }
+        }
+        DuplicateScan(extras, errors)
+    }
+
+    /**
+     * Removes extra copies found by [findDuplicates]. The photo or video itself is not deleted: its record still
+     * points at the kept file, so there is no tombstone and the NAS and the other device never hear of this.
+     * An extra is skipped if it or the kept copy changed since it was checked.
+     */
+    suspend fun removeDuplicates(extras: List<ExtraCopy>): RemovalOutcome = scanMutex.withLock {
+        val files = mediaStore.queryAll().associateBy { it.mediaStoreId }
+        var removed = 0
+        var skipped = 0
+        val needsApproval = ArrayList<SystemDeleteItem>()
+        val failed = ArrayList<String>()
+        for (extra in extras) {
+            val row = dao.get(extra.contentHash)
+            val kept = files[extra.keptMediaStoreId]
+            val file = files[extra.mediaStoreId]
+            val unchanged = row != null && !row.syncState.isDeleted && row.mediaStoreId == extra.keptMediaStoreId &&
+                kept != null && kept.sizeBytes == extra.sizeBytes && kept.lastModifiedMillis == extra.keptLastModifiedMillis &&
+                file != null && file.sizeBytes == extra.sizeBytes && file.lastModifiedMillis == extra.lastModifiedMillis
+            if (!unchanged) {
+                skipped++
+                continue
+            }
+            when (val result = mediaStore.delete(extra.mediaStoreId, extra.isVideo)) {
+                DeleteResult.Deleted, DeleteResult.AlreadyGone -> removed++
+                DeleteResult.NeedsUserConfirmation ->
+                    needsApproval += SystemDeleteItem(extra.contentHash, extra.mediaStoreId, extra.isVideo, extra.displayName)
+                is DeleteResult.Failed -> failed += "${extra.displayName}: ${result.message}"
+            }
+        }
+        RemovalOutcome(removed, skipped, needsApproval, failed)
+    }
+
+    /** Videos with the same length and picture size: possibly the same recording. Only ever a hint for the user. */
+    suspend fun likelyDuplicates(items: List<MediaItem>): List<List<MediaItem>> = sameLengthGroups(items).flatMap { group ->
+        group.mapNotNull { item ->
+            val size = try {
+                metadata(item).let { m -> m.width?.let { w -> m.height?.let { h -> w to h } } }
+            } catch (e: java.io.IOException) {
+                null // Unreadable: it cannot be compared, so it is left out of the hint.
+            } catch (e: SecurityException) {
+                null
+            }
+            size?.let { it to item }
+        }.groupBy({ it.first }, { it.second }).values.filter { it.size > 1 }
     }
 
     private fun MediaEntity.asUserDeleted(now: Long) = copy(

@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import com.localgallery.ui.compare.DuplicatesViewModel
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.navigation.AppRoot
 import com.localgallery.ui.settings.FolderSelectionViewModel
@@ -34,6 +35,10 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val duplicatesViewModel: DuplicatesViewModel by viewModels {
+        DuplicatesViewModel.Factory((application as LocalGalleryApp).container.repository)
+    }
+
     private val deletedViewModel: RecentlyDeletedViewModel by viewModels {
         RecentlyDeletedViewModel.Factory((application as LocalGalleryApp).container.syncController)
     }
@@ -57,6 +62,7 @@ class MainActivity : ComponentActivity() {
                     settingsViewModel = settingsViewModel,
                     folderViewModel = folderViewModel,
                     deletedViewModel = deletedViewModel,
+                    duplicatesViewModel = duplicatesViewModel,
                     windowSizeClass = calculateWindowSizeClass(this),
                 )
             }

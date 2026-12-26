@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.localgallery.data.MediaItem
 import com.localgallery.sync.PillKind
 import com.localgallery.sync.SyncPill
+import com.localgallery.ui.compare.COMPARE_COUNT
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
 import com.localgallery.sync.PillAction
@@ -92,6 +93,8 @@ fun GalleryScreen(
     onMoveSelection: () -> Unit,
     onDeleteSelection: () -> Unit,
     onSelectionDetails: () -> Unit,
+    onCompareSelection: () -> Unit,
+    onRemoveDuplicates: () -> Unit,
     onDismissMessage: () -> Unit,
     onAllowAll: () -> Unit,
     onOpenSyncLog: () -> Unit,
@@ -111,7 +114,7 @@ fun GalleryScreen(
                     onToggleAll = onSelectAll,
                 )
             } else {
-                TopBar(mode, onModeChange, onStartSelecting = onStartSelecting, onRefresh = onRefresh)
+                TopBar(mode, onModeChange, onStartSelecting, onRefresh, onRemoveDuplicates)
                 if (state.folders.size > 1) {
                     FolderChips(state, onSelectFolder)
                 }
@@ -150,11 +153,12 @@ fun GalleryScreen(
         if (state.selecting) {
             SelectionBar(
                 mode = mode,
-                enabled = state.selection.isNotEmpty(),
+                count = state.selection.size,
                 onShare = onShareSelection,
                 onMove = onMoveSelection,
                 onDelete = onDeleteSelection,
                 onDetails = onSelectionDetails,
+                onCompare = onCompareSelection,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
             )
         }
@@ -258,6 +262,7 @@ private fun TopBar(
     onModeChange: (GalleryMode) -> Unit,
     onStartSelecting: () -> Unit,
     onRefresh: () -> Unit,
+    onRemoveDuplicates: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -273,6 +278,9 @@ private fun TopBar(
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text("Select") }, onClick = { menuOpen = false; onStartSelecting() })
                 DropdownMenuItem(text = { Text("Refresh") }, onClick = { menuOpen = false; onRefresh() })
+                if (mode == GalleryMode.COMPARE) {
+                    DropdownMenuItem(text = { Text("Remove duplicates") }, onClick = { menuOpen = false; onRemoveDuplicates() })
+                }
             }
         }
     }
@@ -434,17 +442,21 @@ private fun MessageBanner(message: String, onDismiss: () -> Unit) {
 @Composable
 private fun SelectionBar(
     mode: GalleryMode,
-    enabled: Boolean,
+    count: Int,
     onShare: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
     onDetails: () -> Unit,
+    onCompare: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val enabled = count > 0
     Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             mode.actions.forEach { action ->
                 when (action) {
+                    SelectionActionKind.COMPARE ->
+                        SelectionAction(GalleryIcons.Compare, "Compare", count in COMPARE_COUNT, onCompare)
                     SelectionActionKind.SHARE -> SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)
                     SelectionActionKind.MOVE -> SelectionAction(GalleryIcons.Folder, "Move", enabled, onMove)
                     SelectionActionKind.DELETE -> SelectionAction(GalleryIcons.Delete, "Delete", enabled, onDelete)

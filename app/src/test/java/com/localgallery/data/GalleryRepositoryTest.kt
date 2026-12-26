@@ -114,6 +114,10 @@ class FakeMediaStoreSource : MediaStoreSource {
         return ByteArrayInputStream(file.content)
     }
 
+    var originalsReadable = true
+    override fun canReadOriginals() = originalsReadable
+    override fun openOriginal(mediaStoreId: Long, isVideo: Boolean): InputStream = openForUpload(mediaStoreId, isVideo)
+
     override suspend fun createItem(
         relativePath: String,
         displayName: String,
