@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.localgallery.data.Album
 import com.localgallery.data.AlbumEditor
+import com.localgallery.data.AlbumMove
+import com.localgallery.data.folderNameOf
 import com.localgallery.data.prefs.AlbumSort
 import com.localgallery.data.prefs.ViewPrefsStore
 import com.localgallery.data.GalleryRepository
@@ -59,6 +61,12 @@ data class GalleryUiState(
     /** Items currently shown, in display order. The viewer pages through exactly this list. */
     val visibleItems: List<MediaItem> by lazy(LazyThreadSafetyMode.NONE) { sections.flatMap { it.items } }
 }
+
+/** The result of a move into an album. [move] is set when there is something to undo. */
+data class MoveNotice(val text: String, val move: AlbumMove? = null, val previousAlbum: String? = null)
+
+/** A move waiting for the user to say whether the album it goes into should be synced. */
+data class SyncQuestion(val hashes: Set<String>, val path: String)
 
 class GalleryViewModel(
     private val repository: GalleryRepository,
@@ -357,22 +365,6 @@ class GalleryViewModel(
         }
     }
 
-    /** Moves photos to another folder on the phone; sync then tells the NAS to move the files (no re-upload). */
-    fun moveItems(hashes: Set<String>, targetPath: String) {
-        if (hashes.isEmpty()) return
-        exitSelection()
-        viewModelScope.launch {
-            try {
-                val outcome = repository.moveItems(hashes, targetPath)
-                reportEdit(moveSummary(outcome), changed = outcome.moved > 0)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message.value = "Couldn't move: ${e.message ?: e.javaClass.simpleName}"
-            }
-        }
-    }
-
     /** Shows [summary], then flushes the edit to the NAS now if it can be reached (otherwise it stays queued). */
     private suspend fun reportEdit(summary: String, changed: Boolean) {
         message.value = summary
@@ -402,37 +394,112 @@ class GalleryViewModel(
         }
     }.trim().ifEmpty { "Nothing to move." }
 
-    private val newAlbumFlow = MutableStateFlow<String?>(null)
+    /** The album "Move to" goes to, remembered between runs. */
+    val currentAlbum: StateFlow<String?> = viewPrefs.currentAlbum.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** The album being made: its path, while the user is choosing photos for it. */
-    val newAlbum: StateFlow<String?> = newAlbumFlow
+    private val moveNoticeFlow = MutableStateFlow<MoveNotice?>(null)
 
-    fun startNewAlbum(path: String) {
-        selectFolder(null)
-        startSelecting()
-        newAlbumFlow.value = path
+    /** What the last move into an album did, with Undo. */
+    val moveNotice: StateFlow<MoveNotice?> = moveNoticeFlow
+
+    private val syncQuestionFlow = MutableStateFlow<SyncQuestion?>(null)
+
+    /** Asked before a move that would stop syncing the items. */
+    val syncQuestion: StateFlow<SyncQuestion?> = syncQuestionFlow
+
+    /** Moves the items into the album [path] and makes it the current one. */
+    fun moveToAlbum(hashes: Set<String>, path: String) {
+        if (hashes.isEmpty()) return
+        editing {
+            if (albumEditor.leavesSync(path, hashes)) {
+                syncQuestionFlow.value = SyncQuestion(hashes, path)
+            } else {
+                moveInto(hashes, path, syncAlbum = false)
+            }
+        }
     }
 
-    fun createAlbum() {
-        val path = newAlbumFlow.value ?: return
-        val hashes = selection.value
-        if (hashes.isEmpty()) return
+    fun answerSyncQuestion(syncAlbum: Boolean) {
+        val question = syncQuestionFlow.value ?: return
+        syncQuestionFlow.value = null
+        editing { moveInto(question.hashes, question.path, syncAlbum) }
+    }
+
+    fun cancelSyncQuestion() {
+        syncQuestionFlow.value = null
+    }
+
+    private suspend fun moveInto(hashes: Set<String>, path: String, syncAlbum: Boolean) {
         exitSelection()
-        editAlbum { albumEditor.create(path, hashes) }
+        val previous = currentAlbum.value
+        val move = albumEditor.moveInto(path, hashes, syncAlbum)
+        val outcome = move.outcome
+        // Choosing an album makes it current even if everything was already in it.
+        if (outcome.failed.isEmpty() || outcome.moved > 0) viewPrefs.setCurrentAlbum(path)
+        val name = folderNameOf(path)
+        val text = buildString {
+            if (outcome.moved > 0) append("Moved ${outcome.moved} to \"$name\".")
+            if (outcome.renamed > 0) append(" ${outcome.renamed} renamed because that name was taken.")
+            if (outcome.moved == 0 && outcome.failed.isEmpty()) append("Already in \"$name\".")
+            if (outcome.failed.isNotEmpty()) {
+                append(" ${outcome.failed.size} couldn't be moved: ${outcome.failed.first()}")
+                append(" (Moving files other apps created needs All files access in Menu.)")
+            }
+        }.trim()
+        moveNoticeFlow.value = MoveNotice(text, move.takeIf { outcome.moved > 0 }, previous)
+        if (outcome.moved > 0) flushEdit()
+    }
+
+    fun undoMove() {
+        val notice = moveNoticeFlow.value ?: return
+        val move = notice.move ?: return
+        moveNoticeFlow.value = null
+        editing {
+            val outcome = albumEditor.undo(move)
+            viewPrefs.setCurrentAlbum(notice.previousAlbum)
+            moveNoticeFlow.value = MoveNotice(
+                if (outcome.failed.isEmpty()) "Move undone." else "Couldn't undo all of it: ${outcome.failed.first()}",
+            )
+            if (outcome.moved > 0) flushEdit()
+        }
+    }
+
+    fun dismissMoveNotice() {
+        moveNoticeFlow.value = null
+    }
+
+    /** A deleted album is no longer the current one. */
+    fun forgetAlbum(path: String) {
+        if (currentAlbum.value?.startsWith(path) == true) viewModelScope.launch { viewPrefs.setCurrentAlbum(null) }
+    }
+
+    /** Sends an edit to the NAS now; only trouble is worth a message. */
+    private suspend fun flushEdit() {
+        when (val state = sync.sync(automatic = false)) {
+            is SyncState.Error -> message.value = "Sync problem: ${state.message}"
+            is SyncState.NasFull -> message.value = nasFullText(state)
+            else -> Unit
+        }
     }
 
     /** Renames or moves an album with everything under it. */
-    fun moveAlbum(from: String, to: String) = editAlbum { albumEditor.move(from, to) }
+    fun moveAlbum(from: String, to: String) = editing {
+        val outcome = albumEditor.move(from, to)
+        val current = currentAlbum.value
+        if (outcome.moved > 0 && current != null && current.startsWith(from)) {
+            viewPrefs.setCurrentAlbum(to + current.removePrefix(from))
+        }
+        reportEdit(moveSummary(outcome), changed = outcome.moved > 0)
+    }
 
-    private fun editAlbum(edit: suspend () -> MoveOutcome) {
+    private fun editing(edit: suspend () -> Unit) {
         viewModelScope.launch {
             try {
-                val outcome = edit()
-                reportEdit(moveSummary(outcome), changed = outcome.moved > 0)
+                edit()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message.value = "Couldn't change the album: ${e.message ?: e.javaClass.simpleName}"
+                message.value = "Couldn't move: ${e.message ?: e.javaClass.simpleName}"
             }
         }
     }
@@ -490,7 +557,6 @@ class GalleryViewModel(
     }
 
     fun exitSelection() {
-        newAlbumFlow.value = null
         selecting.value = false
         selection.value = emptySet()
     }
