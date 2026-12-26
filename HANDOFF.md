@@ -1,6 +1,6 @@
 # Syncing-Gallery: handoff
 
-Updated 2026-12-26, after PR #51. `master` is at `0183437`, app version **1.8.0**. All five milestones in `CLAUDE.md` are built. Open issues: #42 (the owner's request) and its parts #44, #45 and #46, none approved yet. The repo is now `EricBell/Syncing-Gallery` (was `andro-sync`). Read `CLAUDE.md` first: it holds the architecture rules, the data contract, the versioning rules and the milestone plan. This file records what has happened since, what is verified, and what comes next.
+Updated 2026-12-26, after PR #65. `master` is at `366bfd3`, app version **1.15.0**. All five milestones in `CLAUDE.md` are built. Open issues: #46 (albums, not approved) and #42 (the owner's request, which closes with #46). The repo is `EricBell/Syncing-Gallery`. Read `CLAUDE.md` first: it holds the architecture rules, the data contract, the versioning rules and the milestone plan. This file records what has happened since, what is verified, and what comes next.
 
 ## What the app is
 
@@ -10,8 +10,9 @@ A native Android gallery (Kotlin, Compose, Material 3) for one person's phone an
 
 - **Issue first.** For any new feature or fix, write a GitHub issue from the requirements, wait for approval, and only then implement. Put open questions and a recommendation in the issue. Replies like "approved, use your recommendations" accept them.
 - **One milestone at a time.** After a milestone: build, run unit tests, summarise, stop for review.
-- **Commit, push, merge only when asked.** The usual flow is: "commit, push, open the PR" (often with "install it on the phone"), then "merge", then "switch to master and delete the branch" (local and remote). Commit messages end with `Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>` (use whatever the session says is current); PR bodies end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Commits say `Fixes #N` (or `Refs #N`).
+- **Commit, push, merge only when asked.** The usual flow is: "commit, push, open the PR" (often with "install it", currently meaning the tablet), then "merge", then "switch to master and delete the branch" (local and remote). Commit messages end with `Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>` (use whatever the session says is current); PR bodies end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Commits say `Fixes #N` (or `Refs #N`).
 - **Versions.** `version.properties` holds Major.Minor.Patch, shown on the Menu page. Minor goes up for each issue, patch for follow-up smoothing, major only when the owner says (see `CLAUDE.md`).
+- **Ask before committing or installing.** Approving an issue approves the code change only. A plan asked for on its own is not approval to create an issue or code.
 - **Before installing**, check that no sync is running on that device (`dumpsys activity services com.localgallery`), or ask the owner to tap Stop.
 - **Privacy.** Never put the owner's email, NAS credentials or certificate contact details in issues, logs or external requests. The owner types NAS credentials into the app's Settings screen; never ask for them.
 - `.vscode/` is untracked and belongs to the owner: never commit it. `mockup/images/` and `mockup/images.js` are gitignored personal data. `local.properties` is gitignored.
@@ -40,35 +41,30 @@ A native Android gallery (Kotlin, Compose, Material 3) for one person's phone an
 | 40 | Photos with an out-of-date record were never backed up (PR #41, 1.5.0) | merged, on the tablet; **confirmed**: the affected photos uploaded |
 | 43 | Photo details from the grid selection, with file metadata (PR #47, 1.6.0) | merged; tried on the old phone with limited photo access, so the full library and the location line were **not covered** |
 | 48 | Rainbow flower app icon (PR #49, 1.7.0) | merged, installed on the old phone; no comment from the owner on how it looks |
-| 50 | Rename repo and project to Syncing-Gallery (PR #51, 1.8.0) | merged; repo renamed; the local folder move is the owner's to run (below) |
+| 50 | Rename repo and project to Syncing-Gallery (PR #51, 1.8.0) | merged; repo and local folder renamed |
+| 53 | Albums tab: sort by name or date created, jump to an album (PR #54, 1.9.0) | merged; no detailed check reported |
+| 44 | Pictures tab mode drop-down: Manage, Share (PR #55, 1.10.0) | merged |
+| 45 | Compare 2 to 4 items; remove identical copies (PR #57, 1.11.0) | merged; Compare zoom, video playback and exact removal **not confirmed** |
+| 56 | Check duplicates on a selection; likely duplicates matched by picture (PR #58, 1.12.0) | merged, **confirmed** on the tablet |
+| 59 | Sync bar says "image" or "video" (PR #60, 1.13.0) | merged; not yet watched during a long sync |
+| 61 | Name conflicts between a device and the NAS (PR #62, 1.14.0) | merged; the screens have **not** been tried on a real conflict |
+| 63 | Mismatched file type looked like a name conflict (PR #62, 1.14.1) | merged, **confirmed**: 21 videos then downloaded, 0 problems |
+| 64 | Folder buttons on the mode drop-down's line (PR #65, 1.15.0) | merged; seen on the tablet, not on a phone |
 
 ## Open issues
 
-#42 was split into the issues below. Each has open questions and a recommendation, and none may be started without approval.
-
 | # | What | Notes |
 |---|------|-------|
-| 44 | Mode drop-down on the Photos tab (Manage, Compare, Share) | suggested next |
-| 45 | Compare selected photos and videos, and remove duplicates | byte-identical files share one record, so two videos both shown in the grid are **not** identical and hash dedup will not match them; the issue also proposes a "likely duplicates" list |
-| 46 | Albums: create, rename, delete and move | the riskiest: changes many files on both devices and the NAS |
-
-**Local folder rename** (between sessions, if not yet done; neither destination existed on 2026-12-26):
-
-```bash
-cd ~/workspaces/original
-mv -T andro-sync Syncing-Gallery
-mv -T ~/.claude/projects/-home-ericbell-workspaces-original-andro-sync \
-      ~/.claude/projects/-home-ericbell-workspaces-original-Syncing-Gallery
-```
-
-If the build complains about old paths afterwards, run `./gradlew clean`.
+| 46 | Albums: create, rename, delete and move | the riskiest: changes many files on both devices and the NAS. Its open questions have recommendations; none approved. Compare mode and album sorting now exist |
+| 42 | The owner's original "fixes" list | its other items are done; close it with #46 |
 
 ## Current state (2026-12-26)
 
-- **The new phone is the source of truth.** It was synced into a new, empty NAS share. Its last logged runs show 0 actions, 0 problems, library 5,858. The NAS files themselves have not been inspected, and it is not recorded that Check NAS was run on the new share.
-- **The tablet is not set up again yet.** Its photos were a copy made by Android's setup transfer. The owner deleted them from the tablet; the delete fuse held the NAS deletes and the owner chose "Keep everything". Do not sync it until its app data is cleared, because it still records those deletes.
-- **Tablet reset steps** (given to the owner, not yet done): Settings > Apps > Syncing-Gallery > Storage > Clear data; check that no photos or videos are left (leftovers in ticked folders get uploaded); open the app and grant photo, location and All files access; enter the new share's address; Folders to sync > Select all; pull to refresh. Expect downloads only. Downloading into top-level folders such as `SdCardBackUp/` has not been tried on a device.
-- **NAS cleanup, later:** the owner intends to remove the old share and rename the new one. First check the old share for files the new one lacks (tablet-only, or never downloaded to the phone), rename it out of the way before deleting it, then change the address on each device. A rename has not been tested with the app.
+- **The new phone is the source of truth** for the new NAS share. It is still on 1.5.0, so it has none of the features from #44 onwards. It has not been recorded that Check NAS was run on the new share.
+- **The tablet is set up again** and is the test device, on 1.15.0: library 5,832, last logged sync 21 changes and 0 problems, no name conflicts open.
+- **Updating the phones** installs over the old version and keeps data. The new phone records some `.MOV` and `.3gp` videos as `video/mp4`; that is now handled on download.
+- **Duplicates:** three copies of one video were matched and two deleted (they are in the NAS `.trash/`). Remove duplicates no longer lists unrelated videos.
+- **NAS cleanup, later:** the owner intends to remove the old share and rename the new one. First check the old share for files the new one lacks, rename it out of the way before deleting it, then change the address on each device. A rename has not been tested with the app.
 
 ## What happened setting up the new phone
 
@@ -84,7 +80,7 @@ The current machine is Linux (Pop!_OS):
 ```bash
 export JAVA_HOME=/usr/lib/jvm/zulu-21-amd64
 export ANDROID_HOME=$HOME/Android/Sdk
-./gradlew assembleDebug testDebugUnitTest   # 275 tests, all passing
+./gradlew assembleDebug testDebugUnitTest   # 310 tests, all passing
 ./gradlew --stop
 ```
 
@@ -98,7 +94,7 @@ Stack: Gradle 9.9.4, AGP 9.5.3, Kotlin 2.5.0, compileSdk 37 (minor 2) and target
 |---|---|---|
 | Phone (old) | Samsung SM_S911U1 | 1.7.0 |
 | Phone (new, 2026-12-25) | Samsung SM_S911B, Android 17 | 1.5.0 |
-| Tablet | Lenovo TB361FU, Android 16 | 1.5.0 |
+| Tablet | Lenovo TB361FU, Android 16 | 1.15.0 |
 
 - Use `~/Android/Sdk/platform-tools/adb` (the system `adb` is older). All three are paired with this machine over **wireless debugging**. `adb mdns services` shows each device's current address and connect port. Pairing again needs the port and 6-digit code from the pairing dialog.
 - Install with `adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk` and check `dumpsys package com.localgallery | grep versionName`.
@@ -117,6 +113,16 @@ The WebDAV service is on **HTTPS port 5001**, and the address needs a shared fol
 ## Photo details
 
 `ui/details/` holds the Details sheet shared by the viewer and the grid's selection bar. `MediaStoreSource.readMetadata` reads EXIF (AndroidX ExifInterface) or the video header; location needs `ACCESS_MEDIA_LOCATION`. `DetailsRows.kt` is the pure, tested formatting.
+
+## Features added since 1.8.0
+
+- **Albums tab:** sort by name (default) or date created (the oldest item's date), saved in the `view_settings` DataStore; "Jump to album" scrolls to a name prefix (`ui/folders/AlbumSorting.kt`).
+- **Pictures toolbar:** one line with the mode drop-down, folder buttons and menu. Modes (`GalleryMode`): **Manage** (Move, Delete, Details, Check duplicates; the default every start), **Compare** (Compare, Details, Check duplicates) and **Share** (Share, Details).
+- **Compare** (`ui/compare/CompareScreen`): 2 to 4 items, linked zoom for photos, muted video playback.
+- **Remove duplicates** (menu in Compare mode): extra copies identical by full SHA-256 are removed permanently from the device after confirmation; records, the NAS and the other device are untouched. It refuses to run without All files or photo-location access.
+- **Likely duplicates and Check duplicates** (`data/Fingerprint.kt`): a 32x32 grey picture per photo, five per video, mean difference at most 10. Videos must also be within 500 ms in length. Fingerprints are cached by content hash in `filesDir/fingerprints.txt`; delete it if the method changes. Trimmed copies are not found. No "identical" verdict exists, because identical files share one record.
+- **Name conflicts** (`sync/NameConflict.kt`, `SyncEngine.resolveConflict`, `ui/conflicts/`): clashes found by a sync are stored in `filesDir/conflicts.txt` and opened from Menu or the sync log. Keep both renames the device's file. Keep this device's trashes the NAS file (the other device then removes its copy). Keep the NAS one first copies the device's file to NAS `.trash/`; that copy is not listed in Recently deleted.
+- **Download types** (`data/local/MimeTypes.kt`): Android renames a new file whose type does not fit its extension, so the type matching the extension is used.
 
 ## How sync works now
 
@@ -152,7 +158,7 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 - **Emulator test setup (not in the repo).** Earlier sessions used a small file-backed Python WebDAV server and scripted taps. The server lived in a session scratchpad and is gone; recreate one if needed. Prefer `uiautomator dump` to find tap coordinates instead of guessing; blind taps landed on the wrong screens several times. Start the emulator and server with `setsid nohup ... & disown`, record the real pids (`ss -ltnp`, `pgrep`), and stop only those. No emulator is installed on this machine yet.
 - **Full-library upload.** The tablet's first upload is over 5,000 items and takes hours.
 - **Small libraries and the fuse.** With under about 100 selected items, a single delete can exceed 10%, so the fuse trips often for deletes that did not come from the app. This is intended.
-- **Skipped items.** Downloads into folders Android does not allow for media, and same-name different-content clashes (including a restore whose name is taken on the phone), are skipped and logged, never overwritten.
+- **Skipped items.** Downloads into folders Android does not allow for media, and same-name different-content clashes (including a restore whose name is taken on the phone), are skipped and logged, never overwritten. Clashes can be settled under Name conflicts.
 - **Identity.** A photo's id is a fast hash (size plus first and last 64 KB). The full SHA-256 is stored in the manifest and verified on download and on re-adoption. `CLAUDE.md` asks for a full hash check before every upload or delete; uploads currently re-check the fast hash and record the full one, not compare against a stored one.
 - **Moves of files other apps created** need All Files access; without it the app reports the failure and explains why. The allowed move roots for videos into `Pictures/` come from memory of Android's rules and have not been tried on a device.
 - **Restore edge case.** If the NAS accepts the file move but the manifest write then fails, the file is back on the NAS while the index still says deleted, and a second restore reports "not in the trash". There is no repair yet.
@@ -162,16 +168,17 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 
 - **Real phone and NAS:** NAS settings and certificate pinning, test connection, folder selection, upload (the log showed 1626 changes and no problems on 2026-12-24).
 - **Real tablet and NAS (1.3.0 to 1.5.0):** install, NAS setup on port 5001, a large upload, Stop from the app and Resume, three simultaneous upload connections, repair of seven out-of-date records. About 4,200 actions of that upload were still to run when this was written.
-- **Unit tests (275, all passing):** the sync rules in `CLAUDE.md`, scope, Check NAS, delete and move, restore, NAS full, status pill and log, NAS folder listing, Select all, Stop (including after a restart), cut-off upload repair, parallel uploads, out-of-date record repair, and the Details lines.
+- **Unit tests (310, all passing):** album sorting, gallery modes, duplicate removal and fingerprint matching, sync progress labels, name conflicts and download types, plus the sync rules in `CLAUDE.md`, scope, Check NAS, delete and move, restore, NAS full, status pill and log, NAS folder listing, Select all, Stop (including after a restart), cut-off upload repair, parallel uploads, out-of-date record repair, and the Details lines.
 - **Emulator against a stand-in WebDAV server (before Milestone 4):** first sync, downloads, moves, deletes through the fuse, screen lock and dropped connection, Check NAS.
-- **Not yet checked on a device:** Stop from the notification; how the real NAS treats a cut-off upload; downloading a NAS-only folder to a second device; NAS-full alert (does the QNAP answer 507?); delete, move and Recently deleted restore on the real NAS; the worker resuming by itself; Check NAS in detail.
+- **Since 1.8.0, confirmed on the tablet:** Check duplicates, delete reaching the NAS trash, the likely-duplicates list, the mismatched-type downloads, the one-line toolbar.
+- **Not yet checked on a device:** Compare zoom and video playback; exact duplicate removal; the three name-conflict choices; the image/video sync label; albums sort and jump with the keyboard up; the toolbar on a phone; Stop from the notification; how the real NAS treats a cut-off upload; downloading a NAS-only folder to a second device; NAS-full alert (does the QNAP answer 507?); delete, move and Recently deleted restore on the real NAS; the worker resuming by itself; Check NAS in detail.
 
 ## Suggested next steps
 
-0. Get approval for #44 (then #45, #46). Install 1.8.0 on the devices when convenient.
-1. Reset and re-sync the tablet (steps under "Current state"), then check its sync log for skipped files.
-2. Run Menu > Check NAS on the new phone, then do the NAS cleanup.
-3. Issues worth writing when the owner wants them (none written yet): preview and confirm before a sync moves many local files, with a "this device's layout wins" choice; block sync when the address has no share name and fix that 403 message; keep a full record of each run's moves.
-4. Run the acceptance checks listed under "Not yet checked on a device".
-5. Find out how the NAS is connected, and check its link speed, CPU and disk during an upload, before any more speed work.
-6. Smaller follow-ups: a clearer message for HTTP 501 (suggest checking the port), the out-of-date text on the NAS settings screen ("syncing arrives in a later update"), an Undo after deleting, a warning when a move leaves the sync scope, a repair for the restore index-write edge case, a full-hash check before upload.
+1. Get the owner's approval for #46, or close #42 and #46 if albums are no longer wanted.
+2. Install the current version on the phones when the owner asks.
+3. Try the name-conflict choices on a real clash, starting with Keep both.
+4. Run Menu > Check NAS on the new phone, then do the NAS cleanup.
+5. Issues worth writing when the owner wants them (none written): preview and confirm before a sync moves many local files; block sync when the address has no share name and fix that 403 message; keep a full record of each run's moves.
+6. Before any more upload speed work, find out how the NAS is connected and check its link speed, CPU and disk during an upload.
+7. Smaller follow-ups: a clearer message for HTTP 501, the out-of-date text on the NAS settings screen ("syncing arrives in a later update"), an Undo after deleting, a warning when a move leaves the sync scope, a repair for the restore index-write edge case, a full-hash check before upload.
