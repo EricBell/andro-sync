@@ -2,14 +2,12 @@
 
 package com.localgallery.ui.viewer
 
-import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,7 +42,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
@@ -73,26 +70,22 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.pager.PagerState
 import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.VideoView
 import com.localgallery.data.MediaItem
+import com.localgallery.data.local.MediaMetadata
+import com.localgallery.ui.details.DetailsSheet
 import com.localgallery.ui.gallery.MediaImage
 import com.localgallery.ui.gallery.formatDuration
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -110,6 +103,7 @@ fun ViewerScreen(
     onClose: () -> Unit,
     onDelete: (MediaItem) -> Unit,
     onMove: (MediaItem) -> Unit,
+    loadMetadata: suspend (MediaItem) -> MediaMetadata?,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) {
@@ -190,7 +184,7 @@ fun ViewerScreen(
         }
     }
 
-    detailsFor?.let { DetailsSheet(it, onDismiss = { detailsFor = null }) }
+    detailsFor?.let { DetailsSheet(listOf(it), loadMetadata, onDismiss = { detailsFor = null }) }
 }
 
 @Composable
@@ -471,32 +465,5 @@ private fun VideoPage(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DetailsSheet(item: MediaItem, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val taken = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
-        .format(Instant.ofEpochMilli(item.dateTakenMillis).atZone(ZoneId.systemDefault()))
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = GalleryColors.CardHigh) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp).navigationBarsPadding()) {
-            Text("Details", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 12.dp))
-            DetailRow("Name", item.displayName)
-            DetailRow("Folder", item.relativePath.ifEmpty { "Unknown" })
-            DetailRow("Taken", taken)
-            DetailRow("Type", item.mimeType + if (item.isVideo) " · ${formatDuration(item.durationMs)}" else "")
-            DetailRow("Size", Formatter.formatFileSize(context, item.sizeBytes))
-            DetailRow("Hash", item.contentHash.take(16) + "…")
-            DetailRow("Sync state", item.syncState.name)
-        }
-    }
-}
-
-@Composable
-private fun DetailRow(label: String, value: String) {
-    Row(Modifier.padding(vertical = 5.dp)) {
-        Text(label, color = GalleryColors.Dim, fontSize = 14.sp, modifier = Modifier.width(96.dp))
-        Text(value, fontSize = 14.sp, modifier = Modifier.weight(1f))
     }
 }

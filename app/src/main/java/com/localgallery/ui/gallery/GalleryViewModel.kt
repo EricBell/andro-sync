@@ -1,12 +1,15 @@
 package com.localgallery.ui.gallery
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
+import java.io.IOException
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.localgallery.data.Album
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.DeleteOutcome
 import com.localgallery.data.MediaItem
+import com.localgallery.data.local.MediaMetadata
 import com.localgallery.data.MoveOutcome
 import com.localgallery.data.ScanResult
 import com.localgallery.sync.SyncController
@@ -61,6 +64,17 @@ class GalleryViewModel(
 
     /** NAS sync progress and results; the shell shows the delete confirmation from this. */
     val syncState: StateFlow<SyncState> = sync.state
+
+    /** For the Details sheet. Null if the file could not be read. */
+    suspend fun metadata(item: MediaItem): MediaMetadata? = try {
+        repository.metadata(item)
+    } catch (e: IOException) {
+        Log.w("GalleryViewModel", "Couldn't read details of ${item.displayName}", e)
+        null
+    } catch (e: SecurityException) {
+        Log.w("GalleryViewModel", "Not allowed to read details of ${item.displayName}", e)
+        null
+    }
 
     /** For the Sync log screen. */
     val logEntries = sync.logEntries

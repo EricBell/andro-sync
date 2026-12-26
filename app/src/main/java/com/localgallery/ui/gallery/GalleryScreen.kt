@@ -87,6 +87,7 @@ fun GalleryScreen(
     onShareSelection: () -> Unit,
     onMoveSelection: () -> Unit,
     onDeleteSelection: () -> Unit,
+    onSelectionDetails: () -> Unit,
     onDismissMessage: () -> Unit,
     onAllowAll: () -> Unit,
     onOpenSyncLog: () -> Unit,
@@ -146,6 +147,7 @@ fun GalleryScreen(
                 onShare = onShareSelection,
                 onMove = onMoveSelection,
                 onDelete = onDeleteSelection,
+                onDetails = onSelectionDetails,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
             )
         }
@@ -378,6 +380,7 @@ private fun SelectionBar(
     onShare: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
+    onDetails: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
@@ -385,6 +388,7 @@ private fun SelectionBar(
             SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)
             SelectionAction(GalleryIcons.Folder, "Move", enabled, onMove)
             SelectionAction(GalleryIcons.Delete, "Delete", enabled, onDelete)
+            SelectionAction(GalleryIcons.Info, "Details", enabled, onDetails)
         }
     }
 }
@@ -392,8 +396,10 @@ private fun SelectionBar(
 @Composable
 private fun SelectionAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick, enabled = enabled) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
-        Text("  $label", color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.4f))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.4f))
+        }
     }
 }
 
