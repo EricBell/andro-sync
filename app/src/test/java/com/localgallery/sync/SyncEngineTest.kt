@@ -1539,4 +1539,113 @@ class SyncEngineTest {
         assertTrue(sync.heldDeletes.isEmpty())
         assertEquals(20, sync.summary.downloaded)
     }
+
+    /** This phone has clip.jpg that the NAS does not; the NAS has a different clip.jpg from another device. */
+    private suspend fun TestScope.clashing(): Triple<Phone, NameConflict, String> {
+        val phone = phone()
+        phone.addFile("clip.jpg", seed = 3)
+        val theirs = remotePhoto("clip.jpg", seed = 9)
+        phone.source.renameOnCreate = true // Android never lets a download take a name that is in use.
+        phone.sync(nas)
+        phone.source.renameOnCreate = false
+        return Triple(phone, phone.engine.conflicts.conflicts.value.single(), theirs)
+    }
+
+    private suspend fun Phone.sides(conflict: NameConflict) =
+        (engine.inspectConflict(nas, conflict) as ConflictLookup.Found).sides
+
+    @Test
+    fun `a name clash is listed once and its log lines point to it`() = runTest {
+        val (phone, conflict, theirs) = clashing()
+
+        assertEquals(NameConflict("DCIM/Camera/", "clip.jpg"), conflict)
+        assertTrue(phone.log.entries.value.any { conflictFor(it.message, listOf(conflict)) == conflict })
+        val sides = phone.sides(conflict)
+        assertEquals(theirs, sides.nasHash)
+        assertEquals("clip.jpg", sides.local!!.displayName)
+    }
+
+    @Test
+    fun `keeping both renames this device's file and each side ends up with both`() = runTest {
+        val (phone, conflict, _) = clashing()
+
+        val result = phone.engine.resolveConflict(nas, conflict, ConflictChoice.KEEP_BOTH, phone.sides(conflict))
+        phone.sync(nas)
+        phone.sync(nas)
+
+        assertTrue(result.message, result.done)
+        assertEquals(2, phone.source.files.size)
+        assertArrayEquals(bytes(9), nas.files["DCIM/Camera/clip.jpg"])
+        assertEquals(2, nas.manifest.items.values.count { !it.isDeleted })
+        assertTrue(phone.engine.conflicts.conflicts.value.isEmpty())
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `keeping this device's file trashes the NAS one and uploads ours`() = runTest {
+        val (phone, conflict, theirs) = clashing()
+
+        val result = phone.engine.resolveConflict(nas, conflict, ConflictChoice.KEEP_DEVICE, phone.sides(conflict))
+        phone.sync(nas)
+
+        assertTrue(result.message, result.done)
+        assertArrayEquals(bytes(3), nas.files["DCIM/Camera/clip.jpg"])
+        assertArrayEquals(bytes(9), nas.files[".trash/DCIM/Camera/clip.jpg"])
+        assertTrue(nas.manifest.items.getValue(theirs).isDeleted)
+        assertEquals(1, phone.source.files.size)
+        assertTrue(phone.engine.conflicts.conflicts.value.isEmpty())
+    }
+
+    @Test
+    fun `keeping the NAS file saves ours in the trash before removing it`() = runTest {
+        val (phone, conflict, _) = clashing()
+
+        val result = phone.engine.resolveConflict(nas, conflict, ConflictChoice.KEEP_NAS, phone.sides(conflict))
+        phone.sync(nas)
+
+        assertTrue(result.message, result.done)
+        assertArrayEquals(bytes(3), nas.files[".trash/DCIM/Camera/clip.jpg"])
+        assertArrayEquals(bytes(9), nas.files["DCIM/Camera/clip.jpg"])
+        assertArrayEquals(bytes(9), phone.source.files.single().content)
+        assertTrue(phone.engine.conflicts.conflicts.value.isEmpty())
+    }
+
+    @Test
+    fun `nothing is removed when the copy cannot be saved on the NAS`() = runTest {
+        val (phone, conflict, _) = clashing()
+        val seen = phone.sides(conflict)
+        nas.failMediaPutWith = NasError.InsufficientStorage
+
+        val result = phone.engine.resolveConflict(nas, conflict, ConflictChoice.KEEP_NAS, seen)
+
+        assertFalse(result.done)
+        assertArrayEquals(bytes(3), phone.source.files.single().content)
+    }
+
+    @Test
+    fun `nothing happens if a file changed since it was shown or the NAS is gone`() = runTest {
+        val (phone, conflict, _) = clashing()
+        val seen = phone.sides(conflict)
+        nas.files["DCIM/Camera/clip.jpg"] = bytes(11, size = 3_000)
+
+        assertFalse(phone.engine.resolveConflict(nas, conflict, ConflictChoice.KEEP_DEVICE, seen).done)
+        nas.reachable = false
+        assertFalse(phone.engine.resolveConflict(nas, conflict, ConflictChoice.KEEP_BOTH, seen).done)
+
+        assertEquals("clip.jpg", phone.source.files.single().name)
+        assertTrue(nas.trashes.isEmpty())
+    }
+
+    @Test
+    fun `a name Android changes by itself is not reported as a conflict`() = runTest {
+        val phone = phone()
+        remotePhoto("clip.jpg", seed = 9)
+        phone.source.renameOnCreate = true
+
+        val outcome = completed(phone.sync(nas))
+
+        assertTrue(outcome.summary.problems.single().contains("Android would not keep that name"))
+        assertTrue(phone.engine.conflicts.conflicts.value.isEmpty())
+        assertTrue(phone.source.files.isEmpty())
+    }
 }

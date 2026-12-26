@@ -60,6 +60,10 @@ import com.localgallery.ui.compare.CheckScreen
 import com.localgallery.ui.compare.CompareScreen
 import com.localgallery.ui.compare.DuplicatesScreen
 import com.localgallery.ui.compare.DuplicatesViewModel
+import com.localgallery.sync.NameConflict
+import com.localgallery.ui.conflicts.ConflictListScreen
+import com.localgallery.ui.conflicts.ConflictScreen
+import com.localgallery.ui.conflicts.ConflictsViewModel
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
@@ -102,6 +106,7 @@ fun GalleryApp(
     folderViewModel: FolderSelectionViewModel,
     deletedViewModel: RecentlyDeletedViewModel,
     duplicatesViewModel: DuplicatesViewModel,
+    conflictsViewModel: ConflictsViewModel,
     windowSizeClass: WindowSizeClass,
     allFilesGranted: Boolean,
     onOpenAllFilesSettings: () -> Unit,
@@ -115,6 +120,11 @@ fun GalleryApp(
 
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
+    var showConflicts by rememberSaveable { mutableStateOf(false) }
+    // The open conflict as "folder<tab>name", so it survives a rotation.
+    var conflictKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val conflicts by conflictsViewModel.conflicts.collectAsStateWithLifecycle()
+    val openConflict = { c: NameConflict -> conflictKey = "${c.relativePath}\t${c.displayName}" }
     var checkHashes by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
     var compareHashes by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
@@ -223,7 +233,14 @@ fun GalleryApp(
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 if (showLog) {
-                    SyncLogScreen(entries = logEntries, bottomInset = bottomInset, onBack = { showLog = false })
+                    SyncLogScreen(
+                        entries = logEntries,
+                        bottomInset = bottomInset,
+                        onBack = { showLog = false },
+                        conflicts = conflicts,
+                        onOpenConflict = openConflict,
+                        onOpenConflicts = { showConflicts = true },
+                    )
                 } else when (tab) {
                     Tab.Pictures -> GalleryScreen(
                         state = state,
@@ -331,6 +348,8 @@ fun GalleryApp(
                             onCheckNas = viewModel::checkNas,
                             onOpenRecentlyDeleted = { showDeleted = true },
                             onOpenSyncLog = { showLog = true },
+                            conflictCount = conflicts.size,
+                            onOpenConflicts = { showConflicts = true },
                             onOpenAllFilesSettings = onOpenAllFilesSettings,
                             bottomInset = bottomInset,
                         )
@@ -376,6 +395,27 @@ fun GalleryApp(
                 onRemove = duplicatesViewModel::removeExtras,
                 onReview = { group -> checkHashes = ArrayList(group.map { it.contentHash }) },
             )
+        }
+
+        if (showConflicts) {
+            ConflictListScreen(conflicts, onBack = { showConflicts = false }, onOpen = openConflict)
+        }
+
+        conflictKey?.let { key ->
+            val conflict = NameConflict(key.substringBefore('\t'), key.substringAfter('\t'))
+            val opened by conflictsViewModel.open.collectAsStateWithLifecycle()
+            LaunchedEffect(key) { conflictsViewModel.open(conflict) }
+            opened?.let {
+                ConflictScreen(
+                    state = it,
+                    onBack = {
+                        conflictKey = null
+                        conflictsViewModel.close()
+                    },
+                    onFetch = conflictsViewModel::fetchNasCopy,
+                    onResolve = conflictsViewModel::resolve,
+                )
+            }
         }
 
         checkHashes?.let { hashes ->

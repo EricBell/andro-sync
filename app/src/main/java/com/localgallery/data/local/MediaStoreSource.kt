@@ -19,7 +19,10 @@ import android.util.Size
 import com.localgallery.data.FRAME_POSITIONS
 import com.localgallery.data.FRAME_SIDE
 import com.localgallery.data.Fingerprint
+import java.io.File
+import android.media.ThumbnailUtils
 import android.os.Handler
+import android.webkit.MimeTypeMap
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
@@ -108,6 +111,12 @@ interface MediaStoreSource {
      */
     fun fingerprint(mediaStoreId: Long, isVideo: Boolean, durationMs: Long): Fingerprint
 
+    /** [readMetadata] for a file of the app's own, such as a fetched NAS copy. */
+    suspend fun readFileMetadata(file: File, isVideo: Boolean): MediaMetadata
+
+    /** [fingerprint] for a file of the app's own, with its length if it is a video. */
+    fun fingerprintFile(file: File, isVideo: Boolean): Pair<Fingerprint, Long>
+
     /** Whether [openOriginal] returns files exactly as stored. Without this, Android blanks their location data. */
     fun canReadOriginals(): Boolean
 
@@ -128,6 +137,9 @@ interface MediaStoreSource {
         dateTakenMillis: Long,
         write: suspend (OutputStream) -> Unit,
     ): ScannedMedia
+
+    /** Whether some file, seen by the app or not, already has this name in this folder. */
+    fun nameTaken(relativePath: String, displayName: String): Boolean
 
     /** Moves/renames an existing item without touching its bytes. Throws if not permitted. */
     suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String)
@@ -296,24 +308,48 @@ class ContentResolverMediaStoreSource(
     override fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream =
         resolver.openInputStream(typedUri(mediaStoreId, isVideo)) ?: throw IOException("Cannot open media $mediaStoreId")
 
+    override suspend fun readFileMetadata(file: File, isVideo: Boolean): MediaMetadata = withContext(ioDispatcher) {
+        try {
+            if (isVideo) readVideoMetadata(Uri.fromFile(file)) else readImageMetadata(Uri.fromFile(file))
+        } catch (e: RuntimeException) {
+            throw IOException(e.message ?: e.javaClass.simpleName, e)
+        }
+    }
+
+    override fun fingerprintFile(file: File, isVideo: Boolean): Pair<Fingerprint, Long> = try {
+        if (isVideo) {
+            val duration = MediaMetadataRetriever().use { retriever ->
+                retriever.setDataSource(appContext, Uri.fromFile(file))
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    ?: throw IOException("Unknown video length")
+            }
+            videoFingerprint(Uri.fromFile(file), duration) to duration
+        } else {
+            val picture = ThumbnailUtils.createImageThumbnail(file, Size(256, 256), null)
+            Fingerprint(picture.width.toFloat() / picture.height, listOf(grey(picture))) to 0L
+        }
+    } catch (e: RuntimeException) {
+        throw IOException(e.message ?: e.javaClass.simpleName, e)
+    }
+
+    private fun videoFingerprint(uri: Uri, durationMs: Long): Fingerprint = MediaMetadataRetriever().use { retriever ->
+        retriever.setDataSource(appContext, uri)
+        var aspect = 0f
+        val frames = FRAME_POSITIONS.map { position ->
+            // The exact frame, not the nearest key frame: two encodings have different key frames.
+            val frame = retriever.getFrameAtTime((durationMs * 1000 * position).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: throw IOException("No frame in $uri")
+            aspect = frame.width.toFloat() / frame.height
+            grey(frame)
+        }
+        Fingerprint(aspect, frames)
+    }
+
     override fun fingerprint(mediaStoreId: Long, isVideo: Boolean, durationMs: Long): Fingerprint {
         val uri = typedUri(mediaStoreId, isVideo)
         return try {
             if (isVideo) {
-                MediaMetadataRetriever().use { retriever ->
-                    retriever.setDataSource(appContext, uri)
-                    var aspect = 0f
-                    val frames = FRAME_POSITIONS.map { position ->
-                        // The exact frame, not the nearest key frame: two encodings have different key frames.
-                        val frame = retriever.getFrameAtTime(
-                            (durationMs * 1000 * position).toLong(),
-                            MediaMetadataRetriever.OPTION_CLOSEST,
-                        ) ?: throw IOException("No frame in video $mediaStoreId")
-                        aspect = frame.width.toFloat() / frame.height
-                        grey(frame)
-                    }
-                    Fingerprint(aspect, frames)
-                }
+                videoFingerprint(uri, durationMs)
             } else {
                 // The system thumbnail is already the right way up.
                 val picture = resolver.loadThumbnail(uri, Size(256, 256), null)
@@ -362,7 +398,10 @@ class ContentResolverMediaStoreSource(
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(
+                MediaStore.MediaColumns.MIME_TYPE,
+                matchingMimeType(displayName, mimeType, MimeTypeMap.getSingleton()::getMimeTypeFromExtension),
+            )
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             if (dateTakenMillis > 0) put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMillis)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -381,6 +420,21 @@ class ContentResolverMediaStoreSource(
             throw t
         }
         queryOne(ContentUris.parseId(uri)) ?: throw IOException("$displayName was created but could not be read back")
+    }
+
+    override fun nameTaken(relativePath: String, displayName: String): Boolean {
+        @Suppress("DEPRECATION") // Only to ask whether the path exists, which also covers files MediaStore does not list.
+        val onDisk = File(Environment.getExternalStorageDirectory(), relativePath + displayName).exists()
+        if (onDisk) return true
+        val selection = "${MediaStore.Files.FileColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} = ? COLLATE NOCASE"
+        return resolver.query(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            arrayOf(MediaStore.Files.FileColumns._ID),
+            selection,
+            arrayOf(relativePath, displayName),
+            null,
+        )?.use { it.count > 0 } ?: false
     }
 
     override suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String) {

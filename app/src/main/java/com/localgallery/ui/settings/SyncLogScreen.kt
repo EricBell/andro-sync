@@ -1,6 +1,7 @@
 package com.localgallery.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,11 +30,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.localgallery.sync.LogEntry
 import com.localgallery.sync.LogLevel
+import com.localgallery.sync.NameConflict
+import com.localgallery.sync.conflictFor
 import com.localgallery.sync.SyncLog
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
@@ -46,6 +51,9 @@ fun SyncLogScreen(
     entries: List<LogEntry>,
     bottomInset: Dp,
     onBack: () -> Unit,
+    conflicts: List<NameConflict>,
+    onOpenConflict: (NameConflict) -> Unit,
+    onOpenConflicts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var problemsOnly by rememberSaveable { mutableStateOf(false) }
@@ -70,6 +78,11 @@ fun SyncLogScreen(
             Checkbox(checked = problemsOnly, onCheckedChange = { problemsOnly = it })
             Text("Problems only", fontSize = 14.sp)
         }
+        if (conflicts.isNotEmpty()) {
+            TextButton(onClick = onOpenConflicts, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("${conflicts.size} name ${if (conflicts.size == 1) "conflict" else "conflicts"} to settle")
+            }
+        }
         if (shown.isEmpty()) {
             Text(
                 if (problemsOnly) "No problems recorded." else "Nothing logged yet. Entries appear here as syncs run.",
@@ -84,7 +97,8 @@ fun SyncLogScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(shown) { entry ->
-                Column {
+                val conflict = conflictFor(entry.message, conflicts)
+                Column(if (conflict != null) Modifier.fillMaxWidth().clickable { onOpenConflict(conflict) } else Modifier) {
                     Text(
                         "${format.format(Date(entry.atMillis))}  ${entry.level.name}",
                         fontSize = 11.sp,
@@ -95,6 +109,14 @@ fun SyncLogScreen(
                         },
                     )
                     Text(entry.message, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    if (conflict != null) {
+                        Text(
+                            "Tap to compare the two files",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                        )
+                    }
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.localgallery.sync
 
+import java.io.File
 import android.content.IntentSender
 import com.localgallery.data.NasRepository
 import com.localgallery.data.local.MediaStoreSource
@@ -113,6 +114,33 @@ class SyncController(
         if (ready.error != null) return RestoreResult(error = ready.error)
         val result = engine.restore(checkNotNull(ready.nas), hashes)
         if (result.restored > 0) sync(automatic = false)
+        return result
+    }
+
+    /** Open name conflicts, for the list and the sync log. */
+    val conflicts: StateFlow<List<NameConflict>> = engine.conflicts.conflicts
+
+    suspend fun inspectConflict(conflict: NameConflict): ConflictLookup {
+        if (isRunning) return ConflictLookup.Failed(BUSY)
+        val ready = nasTarget()
+        if (ready.error != null) return ConflictLookup.Failed(ready.error)
+        return engine.inspectConflict(checkNotNull(ready.nas), conflict, fullAccess())
+    }
+
+    /** Fetches the NAS file for viewing; returns why it failed, or null. */
+    suspend fun fetchConflictCopy(path: String, into: File): String? {
+        val ready = nasTarget()
+        if (ready.error != null) return ready.error
+        return engine.fetchConflictCopy(checkNotNull(ready.nas), path, into)
+    }
+
+    /** Settles a conflict as the user chose, then syncs to finish the job. */
+    suspend fun resolveConflict(conflict: NameConflict, choice: ConflictChoice, seen: ConflictSides): ResolveResult {
+        if (isRunning) return ResolveResult(false, BUSY)
+        val ready = nasTarget()
+        if (ready.error != null) return ResolveResult(false, ready.error)
+        val result = engine.resolveConflict(checkNotNull(ready.nas), conflict, choice, seen, fullAccess())
+        if (result.done) requestSync(automatic = false)
         return result
     }
 
@@ -300,6 +328,7 @@ class SyncController(
     }
 
     private companion object {
+        private const val BUSY = "A sync is running. Try again when it finishes, or tap Stop."
         const val IDLE_POLL_MS = 500L
         const val AUTO_SYNC_MIN_GAP_MS = 60_000L
     }

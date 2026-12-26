@@ -13,6 +13,7 @@ import com.localgallery.data.local.ContentResolverMediaStoreSource
 import com.localgallery.data.local.FingerprintStore
 import com.localgallery.data.local.GalleryDatabase
 import com.localgallery.data.local.MediaStoreSource
+import com.localgallery.sync.ConflictStore
 import com.localgallery.sync.Hasher
 import com.localgallery.sync.SyncController
 import com.localgallery.sync.SyncForegroundService
@@ -52,7 +53,14 @@ class AppContainer(context: Context) {
     val syncLog: SyncLog by lazy { SyncLog(file = java.io.File(appContext.filesDir, "sync-log.txt")) }
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val syncEngine: SyncEngine by lazy {
-        SyncEngine(database.mediaDao(), repository, mediaStoreSource, hasher, syncLog)
+        SyncEngine(
+            database.mediaDao(),
+            repository,
+            mediaStoreSource,
+            hasher,
+            syncLog,
+            conflicts = ConflictStore(java.io.File(appContext.filesDir, "conflicts.txt")),
+        )
     }
     val syncController: SyncController by lazy {
         SyncController(
