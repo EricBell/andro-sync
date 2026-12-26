@@ -1635,4 +1635,17 @@ class SyncEngineTest {
         assertEquals("clip.jpg", phone.source.files.single().name)
         assertTrue(nas.trashes.isEmpty())
     }
+
+    @Test
+    fun `a name Android changes by itself is not reported as a conflict`() = runTest {
+        val phone = phone()
+        remotePhoto("clip.jpg", seed = 9)
+        phone.source.renameOnCreate = true
+
+        val outcome = completed(phone.sync(nas))
+
+        assertTrue(outcome.summary.problems.single().contains("Android would not keep that name"))
+        assertTrue(phone.engine.conflicts.conflicts.value.isEmpty())
+        assertTrue(phone.source.files.isEmpty())
+    }
 }

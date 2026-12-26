@@ -977,8 +977,17 @@ class SyncEngine(
                 problem("${item.displayName}: $reason")
             }
             if (created.displayName != item.displayName) {
-                discard("a different file already has that name in ${item.relativePath}; skipped.")
-                clash(item.relativePath, item.displayName)
+                // Look only after removing our own copy, which may hold the name in another capitalisation.
+                mediaStore.delete(created.mediaStoreId, isVideo)
+                if (mediaStore.nameTaken(item.relativePath, item.displayName)) {
+                    problem("${item.displayName}: a different file already has that name in ${item.relativePath}; skipped.")
+                    clash(item.relativePath, item.displayName)
+                } else {
+                    problem(
+                        "${item.displayName}: Android would not keep that name in ${item.relativePath} " +
+                            "(it offered ${created.displayName}); skipped.",
+                    )
+                }
                 return
             }
             if (item.sha256 != null && digest.digest().toHex() != item.sha256) {
@@ -995,7 +1004,7 @@ class SyncEngine(
                     contentHash = hash,
                     displayName = item.displayName,
                     relativePath = item.relativePath,
-                    mimeType = item.mimeType,
+                    mimeType = created.mimeType,
                     sizeBytes = created.sizeBytes,
                     dateTakenMillis = item.dateTakenMillis,
                     lastModifiedMillis = created.lastModifiedMillis,

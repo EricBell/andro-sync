@@ -22,6 +22,7 @@ import com.localgallery.data.Fingerprint
 import java.io.File
 import android.media.ThumbnailUtils
 import android.os.Handler
+import android.webkit.MimeTypeMap
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
@@ -136,6 +137,9 @@ interface MediaStoreSource {
         dateTakenMillis: Long,
         write: suspend (OutputStream) -> Unit,
     ): ScannedMedia
+
+    /** Whether some file, seen by the app or not, already has this name in this folder. */
+    fun nameTaken(relativePath: String, displayName: String): Boolean
 
     /** Moves/renames an existing item without touching its bytes. Throws if not permitted. */
     suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String)
@@ -394,7 +398,10 @@ class ContentResolverMediaStoreSource(
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(
+                MediaStore.MediaColumns.MIME_TYPE,
+                matchingMimeType(displayName, mimeType, MimeTypeMap.getSingleton()::getMimeTypeFromExtension),
+            )
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             if (dateTakenMillis > 0) put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMillis)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -413,6 +420,21 @@ class ContentResolverMediaStoreSource(
             throw t
         }
         queryOne(ContentUris.parseId(uri)) ?: throw IOException("$displayName was created but could not be read back")
+    }
+
+    override fun nameTaken(relativePath: String, displayName: String): Boolean {
+        @Suppress("DEPRECATION") // Only to ask whether the path exists, which also covers files MediaStore does not list.
+        val onDisk = File(Environment.getExternalStorageDirectory(), relativePath + displayName).exists()
+        if (onDisk) return true
+        val selection = "${MediaStore.Files.FileColumns.RELATIVE_PATH} = ? COLLATE NOCASE AND " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} = ? COLLATE NOCASE"
+        return resolver.query(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            arrayOf(MediaStore.Files.FileColumns._ID),
+            selection,
+            arrayOf(relativePath, displayName),
+            null,
+        )?.use { it.count > 0 } ?: false
     }
 
     override suspend fun move(mediaStoreId: Long, isVideo: Boolean, relativePath: String, displayName: String) {

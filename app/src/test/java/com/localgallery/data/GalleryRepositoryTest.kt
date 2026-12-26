@@ -126,6 +126,9 @@ class FakeMediaStoreSource : MediaStoreSource {
     override fun fingerprintFile(file: java.io.File, isVideo: Boolean): Pair<com.localgallery.data.Fingerprint, Long> =
         throw IOException("cannot decode")
 
+    override fun nameTaken(relativePath: String, displayName: String) =
+        files.any { it.path.equals(relativePath, true) && it.name.equals(displayName, true) }
+
     var originalsReadable = true
     override fun canReadOriginals() = originalsReadable
     override fun openOriginal(mediaStoreId: Long, isVideo: Boolean): InputStream = openForUpload(mediaStoreId, isVideo)
