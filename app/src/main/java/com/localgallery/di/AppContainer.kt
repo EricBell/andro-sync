@@ -10,6 +10,7 @@ import com.localgallery.data.prefs.NasSettingsStore
 import com.localgallery.data.prefs.ViewPrefsStore
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.local.ContentResolverMediaStoreSource
+import com.localgallery.data.local.FingerprintStore
 import com.localgallery.data.local.GalleryDatabase
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.sync.Hasher
@@ -36,7 +37,12 @@ class AppContainer(context: Context) {
     val hasher: Hasher by lazy { Hasher() }
 
     val repository: GalleryRepository by lazy {
-        GalleryRepository(database.mediaDao(), mediaStoreSource, hasher)
+        GalleryRepository(
+            database.mediaDao(),
+            mediaStoreSource,
+            hasher,
+            fingerprints = FingerprintStore(java.io.File(appContext.filesDir, "fingerprints.txt")),
+        )
     }
 
     val nasSettingsStore: NasSettingsStore by lazy { NasSettingsStore(appContext.nasDataStore, KeystoreSecretCipher()) }

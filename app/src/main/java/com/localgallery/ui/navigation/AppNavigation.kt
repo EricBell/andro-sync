@@ -56,6 +56,7 @@ import com.localgallery.ui.gallery.DeleteItemsDialog
 import com.localgallery.ui.gallery.GalleryScreen
 import com.localgallery.ui.gallery.MoveItemsDialog
 import com.localgallery.ui.compare.COMPARE_COUNT
+import com.localgallery.ui.compare.CheckScreen
 import com.localgallery.ui.compare.CompareScreen
 import com.localgallery.ui.compare.DuplicatesScreen
 import com.localgallery.ui.compare.DuplicatesViewModel
@@ -75,7 +76,13 @@ import com.localgallery.ui.theme.GalleryIcons
 import com.localgallery.ui.viewer.ViewerScreen
 
 /** A delete or move the user started and has not confirmed yet. [fromViewer] means it is for the open photo. */
-private data class PendingEdit(val move: Boolean, val hashes: Set<String>, val fromViewer: Boolean)
+private data class PendingEdit(
+    val move: Boolean,
+    val hashes: Set<String>,
+    val fromViewer: Boolean,
+    /** Every file of a duplicate check is about to go, so nothing of it would be left. */
+    val allChecked: Boolean = false,
+)
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Pictures("Pictures", GalleryIcons.Pictures),
@@ -108,6 +115,7 @@ fun GalleryApp(
 
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
+    var checkHashes by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
     var compareHashes by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     val library by viewModel.library.collectAsStateWithLifecycle()
@@ -246,6 +254,9 @@ fun GalleryApp(
                             compareHashes = ArrayList(visible.map { it.contentHash }.filter { it in state.selection })
                         },
                         onRemoveDuplicates = { showDuplicates = true },
+                        onCheckDuplicates = {
+                            checkHashes = ArrayList(visible.map { it.contentHash }.filter { it in state.selection })
+                        },
                         onDismissMessage = viewModel::dismissMessage,
                         onAllowAll = onOpenAppSettings,
                         onOpenSyncLog = { showLog = true },
@@ -363,7 +374,24 @@ fun GalleryApp(
                     duplicatesViewModel.close()
                 },
                 onRemove = duplicatesViewModel::removeExtras,
-                onCompare = { group -> compareHashes = ArrayList(group.map { it.contentHash }) },
+                onReview = { group -> checkHashes = ArrayList(group.map { it.contentHash }) },
+            )
+        }
+
+        checkHashes?.let { hashes ->
+            val checked = hashes.mapNotNull { hash -> library.firstOrNull { it.contentHash == hash } }
+            val check by duplicatesViewModel.selectionCheck.collectAsStateWithLifecycle()
+            LaunchedEffect(checked) { duplicatesViewModel.checkSelected(checked) }
+            CheckScreen(
+                items = checked,
+                state = check,
+                onBack = {
+                    checkHashes = null
+                    duplicatesViewModel.closeSelectionCheck()
+                },
+                onDelete = { ticked, all ->
+                    pendingEdit = PendingEdit(move = false, hashes = ticked, fromViewer = false, allChecked = all)
+                },
             )
         }
 
@@ -401,6 +429,7 @@ fun GalleryApp(
             val syncScope by folderViewModel.syncScope.collectAsStateWithLifecycle()
             DeleteItemsDialog(
                 count = edit.hashes.size,
+                allChecked = edit.allChecked,
                 notSynced = syncScope.countOutside(library.filter { it.contentHash in edit.hashes }.map { it.relativePath }),
                 onConfirm = {
                     pendingEdit = null

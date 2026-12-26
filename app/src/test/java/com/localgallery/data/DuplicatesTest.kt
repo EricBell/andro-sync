@@ -108,15 +108,55 @@ class DuplicatesTest {
         assertTrue(found.extras.isEmpty())
     }
 
+    private fun item(id: Long, durationMs: Long, video: Boolean = true, size: Long = 100) = MediaItem(
+        "h$id", id, "content://$id", "$id", "DCIM/", "video/mp4", size, 1, durationMs, video, MediaSyncState.SYNCED,
+    )
+
     @Test
-    fun `only videos of about the same length are grouped`() {
-        fun item(name: String, durationMs: Long, video: Boolean = true) =
-            MediaItem(name, 1, "content://$name", name, "DCIM/", "video/mp4", 1, 1, durationMs, video, MediaSyncState.SYNCED)
+    fun `likely duplicates need the same length and the same picture`() = runTest {
+        source.pictures[1] = testPrint(7)
+        source.pictures[2] = testPrint(7, shift = 2)
+        source.pictures[3] = testPrint(13) // same length, different picture
+        source.pictures[4] = testPrint(7) // same picture, different length
+        val items = listOf(item(1, 65_000), item(2, 65_100), item(3, 65_000), item(4, 90_000), item(5, 65_000, video = false))
 
-        val groups = sameLengthGroups(
-            listOf(item("a", 15_001), item("b", 14_999), item("c", 20_000), item("photo", 15_000, video = false), item("d", 0), item("e", 0)),
-        )
+        val found = repo().likelyDuplicates(items)
 
-        assertEquals(listOf(listOf("b", "a")), groups.map { group -> group.map { it.displayName } })
+        assertEquals(listOf(listOf("h1", "h2")), found.map { group -> group.members.map { it.contentHash } })
+    }
+
+    @Test
+    fun `checking a selection says which match, which differ and which cannot be told`() = runTest {
+        source.pictures[1] = testPrint(7)
+        source.pictures[2] = testPrint(13)
+        source.pictures[3] = testPrint(7, shift = 1)
+        val items = listOf(item(1, 65_000), item(2, 65_000), item(3, 65_000), item(4, 65_000))
+
+        val check = repo().checkSelection(items)
+
+        assertEquals(listOf(listOf("h1", "h3")), check.same)
+        assertEquals(setOf("h4"), check.unknown)
+    }
+
+    @Test
+    fun `a video is examined only once`() = runTest {
+        source.pictures[1] = testPrint(7)
+        source.pictures[2] = testPrint(7)
+        val repo = repo()
+
+        repo.checkSelection(listOf(item(1, 65_000), item(2, 65_000)))
+        repo.checkSelection(listOf(item(1, 65_000), item(2, 65_000)))
+
+        assertEquals(2, source.examined)
+    }
+
+    @Test
+    fun `closest matches come first, then the most space`() {
+        fun match(id: Long, difference: Double, size: Long) =
+            Match(listOf(item(id, 1, size = size), item(id + 100, 1, size = size)), difference)
+
+        val sorted = sortMatches(listOf(match(1, 4.0, 900), match(2, 0.2, 10), match(3, 0.9, 500)))
+
+        assertEquals(listOf("h3", "h2", "h1"), sorted.map { it.members.first().contentHash })
     }
 }

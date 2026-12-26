@@ -14,6 +14,11 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.graphics.Bitmap
+import android.util.Size
+import com.localgallery.data.FRAME_POSITIONS
+import com.localgallery.data.FRAME_SIDE
+import com.localgallery.data.Fingerprint
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -96,6 +101,12 @@ interface MediaStoreSource {
 
     /** Streams the file's bytes for upload. Caller must close it. Throws [IOException] if unreadable. */
     fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream
+
+    /**
+     * What the item looks like: [FRAME_POSITIONS] frames of a video, or the photo itself, as small grey pictures.
+     * Throws [IOException] if it cannot be decoded.
+     */
+    fun fingerprint(mediaStoreId: Long, isVideo: Boolean, durationMs: Long): Fingerprint
 
     /** Whether [openOriginal] returns files exactly as stored. Without this, Android blanks their location data. */
     fun canReadOriginals(): Boolean
@@ -284,6 +295,50 @@ class ContentResolverMediaStoreSource(
 
     override fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream =
         resolver.openInputStream(typedUri(mediaStoreId, isVideo)) ?: throw IOException("Cannot open media $mediaStoreId")
+
+    override fun fingerprint(mediaStoreId: Long, isVideo: Boolean, durationMs: Long): Fingerprint {
+        val uri = typedUri(mediaStoreId, isVideo)
+        return try {
+            if (isVideo) {
+                MediaMetadataRetriever().use { retriever ->
+                    retriever.setDataSource(appContext, uri)
+                    var aspect = 0f
+                    val frames = FRAME_POSITIONS.map { position ->
+                        // The exact frame, not the nearest key frame: two encodings have different key frames.
+                        val frame = retriever.getFrameAtTime(
+                            (durationMs * 1000 * position).toLong(),
+                            MediaMetadataRetriever.OPTION_CLOSEST,
+                        ) ?: throw IOException("No frame in video $mediaStoreId")
+                        aspect = frame.width.toFloat() / frame.height
+                        grey(frame)
+                    }
+                    Fingerprint(aspect, frames)
+                }
+            } else {
+                // The system thumbnail is already the right way up.
+                val picture = resolver.loadThumbnail(uri, Size(256, 256), null)
+                val aspect = picture.width.toFloat() / picture.height
+                Fingerprint(aspect, listOf(grey(picture)))
+            }
+        } catch (e: RuntimeException) {
+            throw IOException(e.message ?: e.javaClass.simpleName, e)
+        }
+    }
+
+    /** Shrinks by halves, which averages the pixels instead of skipping them, then reads the grey levels. */
+    private fun grey(source: Bitmap): ByteArray {
+        var bitmap = if (source.config == Bitmap.Config.HARDWARE) source.copy(Bitmap.Config.ARGB_8888, false) else source
+        while (bitmap.width >= FRAME_SIDE * 2 && bitmap.height >= FRAME_SIDE * 2) {
+            bitmap = Bitmap.createScaledBitmap(bitmap, bitmap.width / 2, bitmap.height / 2, true)
+        }
+        bitmap = Bitmap.createScaledBitmap(bitmap, FRAME_SIDE, FRAME_SIDE, true)
+        val pixels = IntArray(FRAME_SIDE * FRAME_SIDE)
+        bitmap.getPixels(pixels, 0, FRAME_SIDE, 0, 0, FRAME_SIDE, FRAME_SIDE)
+        return ByteArray(pixels.size) { i ->
+            val p = pixels[i]
+            (((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000).toByte()
+        }
+    }
 
     override fun canReadOriginals(): Boolean =
         appContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED ||
