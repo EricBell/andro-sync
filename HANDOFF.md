@@ -1,10 +1,10 @@
 # Syncing-Gallery: handoff
 
-Updated 2026-12-24, after PR #38 was merged. `master` is at `26d1e59`, app version **1.4.0**. All five milestones in `CLAUDE.md` are built, and no issues are open. Read `CLAUDE.md` first: it holds the architecture rules, the data contract, the versioning rules and the milestone plan. This file records what has happened since, what is verified, and what comes next.
+Updated 2026-12-26, after PR #51. `master` is at `0183437`, app version **1.8.0**. All five milestones in `CLAUDE.md` are built. Open issues: #42 (the owner's request) and its parts #44, #45 and #46, none approved yet. The repo is now `EricBell/Syncing-Gallery` (was `andro-sync`). Read `CLAUDE.md` first: it holds the architecture rules, the data contract, the versioning rules and the milestone plan. This file records what has happened since, what is verified, and what comes next.
 
 ## What the app is
 
-A native Android gallery (Kotlin, Compose, Material 3) for one person's phone and tablet. Both devices keep full local copies in `MediaStore`. A home QNAP NAS, reached over WebDAV, is the hub. Sync is two-way, identifies photos by content hash, never hard-deletes, and soft-deletes on the NAS by moving files to `.trash/`. The app is called **Syncing-Gallery**; the application id is still `com.localgallery`.
+A native Android gallery (Kotlin, Compose, Material 3) for one person's phone and tablet. Both devices keep full local copies in `MediaStore`. A home QNAP NAS, reached over WebDAV, is the hub. Sync is two-way, identifies photos by content hash, never hard-deletes, and soft-deletes on the NAS by moving files to `.trash/`. The app, repo and Gradle project are called **Syncing-Gallery**; the application id is still `com.localgallery`, and so are the internal code names.
 
 ## Working agreements (from the owner)
 
@@ -37,8 +37,45 @@ A native Android gallery (Kotlin, Compose, Material 3) for one person's phone an
 | 34 | Select all / Clear all in Folders to sync (PR #35, 1.2.0) | merged, installed on the tablet; no explicit confirmation |
 | 36 | Stop button for a running sync (PR #37, 1.3.0) | merged; Stop from the app and Resume seen working on the tablet (sync log) |
 | 29 | Three parallel uploads, fewer index saves (PR #38, 1.4.0) | merged, on the tablet; **no speed gain measured** (see below) |
+| 40 | Photos with an out-of-date record were never backed up (PR #41, 1.5.0) | merged, on the tablet; **confirmed**: the affected photos uploaded |
+| 43 | Photo details from the grid selection, with file metadata (PR #47, 1.6.0) | merged; tried on the old phone with limited photo access, so the full library and the location line were **not covered** |
+| 48 | Rainbow flower app icon (PR #49, 1.7.0) | merged, installed on the old phone; no comment from the owner on how it looks |
+| 50 | Rename repo and project to Syncing-Gallery (PR #51, 1.8.0) | merged; repo renamed; the local folder move is the owner's to run (below) |
 
-No issues are open. What remains is the owner's acceptance checks and the follow-ups under "Suggested next steps".
+## Open issues
+
+#42 was split into the issues below. Each has open questions and a recommendation, and none may be started without approval.
+
+| # | What | Notes |
+|---|------|-------|
+| 44 | Mode drop-down on the Photos tab (Manage, Compare, Share) | suggested next |
+| 45 | Compare selected photos and videos, and remove duplicates | byte-identical files share one record, so two videos both shown in the grid are **not** identical and hash dedup will not match them; the issue also proposes a "likely duplicates" list |
+| 46 | Albums: create, rename, delete and move | the riskiest: changes many files on both devices and the NAS |
+
+**Local folder rename** (between sessions, if not yet done; neither destination existed on 2026-12-26):
+
+```bash
+cd ~/workspaces/original
+mv -T andro-sync Syncing-Gallery
+mv -T ~/.claude/projects/-home-ericbell-workspaces-original-andro-sync \
+      ~/.claude/projects/-home-ericbell-workspaces-original-Syncing-Gallery
+```
+
+If the build complains about old paths afterwards, run `./gradlew clean`.
+
+## Current state (2026-12-26)
+
+- **The new phone is the source of truth.** It was synced into a new, empty NAS share. Its last logged runs show 0 actions, 0 problems, library 5,858. The NAS files themselves have not been inspected, and it is not recorded that Check NAS was run on the new share.
+- **The tablet is not set up again yet.** Its photos were a copy made by Android's setup transfer. The owner deleted them from the tablet; the delete fuse held the NAS deletes and the owner chose "Keep everything". Do not sync it until its app data is cleared, because it still records those deletes.
+- **Tablet reset steps** (given to the owner, not yet done): Settings > Apps > Syncing-Gallery > Storage > Clear data; check that no photos or videos are left (leftovers in ticked folders get uploaded); open the app and grant photo, location and All files access; enter the new share's address; Folders to sync > Select all; pull to refresh. Expect downloads only. Downloading into top-level folders such as `SdCardBackUp/` has not been tried on a device.
+- **NAS cleanup, later:** the owner intends to remove the old share and rename the new one. First check the old share for files the new one lacks (tablet-only, or never downloaded to the phone), rename it out of the way before deleting it, then change the address on each device. A rename has not been tested with the app.
+
+## What happened setting up the new phone
+
+1. **403 on every upload:** the NAS address had no share name (`https://<nas>:5001/`). Test connection and Check NAS still succeeded. The settings screen shows a warning but lets sync run, and the error text blames the user's permissions.
+2. **Select all moved the phone's files.** Folders to sync lists NAS folders too, so both the phone's `SdCardBackUp/...` and the NAS's top-level copies (from the tablet) were ticked. A file that is new to a device but already on the NAS elsewhere is moved on the device (`Reconciler.decideLive`, `PENDING_UPLOAD` to `MoveLocal`), with no preview or warning. The owner stopped it part way.
+3. **Restore:** 2,103 files were moved back over adb: 718 from the sync log, 1,385 identified by change time. Four older photos in `DCIM/Camera/` changed during the sync for unknown reasons and were left.
+4. **Why a new share:** syncing the old one after the restore would have moved files again, or moved the NAS copies.
 
 ## How to build and test
 
@@ -47,7 +84,7 @@ The current machine is Linux (Pop!_OS):
 ```bash
 export JAVA_HOME=/usr/lib/jvm/zulu-21-amd64
 export ANDROID_HOME=$HOME/Android/Sdk
-./gradlew assembleDebug testDebugUnitTest   # 265 tests, all passing
+./gradlew assembleDebug testDebugUnitTest   # 275 tests, all passing
 ./gradlew --stop
 ```
 
@@ -59,18 +96,27 @@ Stack: Gradle 9.9.4, AGP 9.5.3, Kotlin 2.5.0, compileSdk 37 (minor 2) and target
 
 | Device | Details | Version |
 |---|---|---|
-| Phone | Samsung SM_S911U1 | 1.1.0 |
-| Tablet | Lenovo TB361FU, Android 16 | 1.4.0 |
+| Phone (old) | Samsung SM_S911U1 | 1.7.0 |
+| Phone (new, 2026-12-25) | Samsung SM_S911B, Android 17 | 1.5.0 |
+| Tablet | Lenovo TB361FU, Android 16 | 1.5.0 |
 
-- Use `~/Android/Sdk/platform-tools/adb` (the system `adb` is older). Both devices are paired with this machine over **wireless debugging**. `adb mdns services` shows each device's current address and connect port. Pairing again needs the port and 6-digit code from the pairing dialog.
+- Use `~/Android/Sdk/platform-tools/adb` (the system `adb` is older). All three are paired with this machine over **wireless debugging**. `adb mdns services` shows each device's current address and connect port. Pairing again needs the port and 6-digit code from the pairing dialog.
 - Install with `adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk` and check `dumpsys package com.localgallery | grep versionName`.
-- Both were installed from this machine's `~/.android/debug.keystore`; keep it. **Never uninstall without asking**: it wipes NAS settings, the pinned certificate and the database.
+- The old phone has limited (selected photos) access and no photo-location access. Opening the app there syncs automatically if the NAS is reachable; which share it points to is not known.
+- The wireless debugging port changes often, and a connection can drop during an install; check `adb mdns services` and retry. `adb -s` also accepts the mDNS name it lists, and a command aimed at a disconnected device waits for ever, so use `timeout`.
+- All were installed with this machine's `~/.android/debug.keystore`; keep it. **Never uninstall without asking**: it wipes NAS settings, the pinned certificate and the database.
 - The debug build allows `adb shell run-as com.localgallery cat files/sync-log.txt`. The log has the address and login already replaced with `[hidden]`.
 - Screenshots of the NAS settings screen can capture the password if it is shown. Read screen text with `uiautomator dump` and filter it instead.
 
 ### NAS address
 
-The WebDAV service is on **HTTPS port 5001**, and the address needs a shared folder: `https://<nas>:5001/<share>/`. Port 443 answers **HTTP 501**. The phone and tablet are currently set to **different shared folders**, so they are separate libraries and do not see each other's photos. The phone's share was emptied and re-filled during testing.
+The WebDAV service is on **HTTPS port 5001**, and the address needs a shared folder: `https://<nas>:5001/<share>/`. Port 443 answers **HTTP 501**. Devices set to different shared folders are separate libraries. The new phone uses the new share; see "Current state".
+
+`mockup/icon/` (untracked) holds the script and images used to design the app icon. The icon itself is `res/drawable/ic_launcher_foreground.xml` and `_background.xml`.
+
+## Photo details
+
+`ui/details/` holds the Details sheet shared by the viewer and the grid's selection bar. `MediaStoreSource.readMetadata` reads EXIF (AndroidX ExifInterface) or the video header; location needs `ACCESS_MEDIA_LOCATION`. `DetailsRows.kt` is the pure, tested formatting.
 
 ## How sync works now
 
@@ -86,7 +132,7 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 - **Folders to sync**: lists device folders plus folders with live files in the NAS index (`SyncEngine.listFolders`), with counts for each. Select all / Clear all covers every listed folder.
 - **`SyncController`**: owns state; triggers are app start (throttled to once a minute), pull-to-refresh, an edit in the app, and `SyncWorker`. A connection lost mid-run is `Interrupted`, shown as "Sync paused after X of Y. It will continue when your phone is on Wi-Fi", and a Wi-Fi-only `SyncWorker` finishes it. If a sync is already running when the user edits, the edit waits for the next trigger.
 - **NAS full** (`NasError.InsufficientStorage`, `SyncOutcome.NasFull`, `SyncState.NasFull`): HTTP 507 on an upload stops the run at the first refusal, saves the index for what finished, and leaves the rest `PENDING_UPLOAD`. A full NAS that also refuses the index write is reported as full too. The user sees the status pill, a "Your NAS is full" notification (channel "Sync problems"), and `SyncWorker` does not retry. Nothing is deleted.
-- **Status pill and sync log** (`SyncPills`, `SyncLog`, `SyncLogScreen`): a one-line pill at the top of the Pictures tab maps every `SyncState` to text and colour; the last result (time, skipped count, not-backed-up count) is stored in DataStore (`NasSettingsStore.lastSync`) so it is right after a restart. Tapping it, or Menu > Sync log, opens a read-only log (newest first, "Problems only" filter, Copy). The log keeps the last 500 entries in `filesDir/sync-log.txt`. Before an entry is stored, `SyncController.hideSecrets` has told the log to replace the NAS URL, host, user name and password with `[hidden]`; values under 4 characters are not hidden.
+- **Status pill and sync log** (`SyncPills`, `SyncLog`, `SyncLogScreen`): a one-line pill at the top of the Pictures tab maps every `SyncState` to text and colour; the last result (time, skipped count, not-backed-up count) is stored in DataStore (`NasSettingsStore.lastSync`) so it is right after a restart. Tapping it, or Menu > Sync log, opens a read-only log (newest first, "Problems only" filter, Copy). The screen keeps the last 500 entries; `filesDir/sync-log.txt` can hold up to 1,000 lines before it is cut back to 500. Before an entry is stored, `SyncController.hideSecrets` has told the log to replace the NAS URL, host, user name and password with `[hidden]`; values under 4 characters are not hidden.
 - **Foreground service** (`SyncForegroundService`, `SyncNotifications`): a "Syncing photos" notification with progress plus CPU and Wi-Fi locks, so locking the screen does not stop a sync. The first sync asks for notification permission once.
 - **Check NAS** (`verifyNas` in the engine, Menu card): lists the NAS (`NasClient.listFiles`, `NasListing` parser), re-uploads files that are gone from the NAS but still on the phone, reports files missing everywhere, and counts unknown NAS files. It never deletes or trashes anything.
 - **Delete and move in the app** (`GalleryRepository.deleteItems`, `confirmDeleted`, `moveItems`; UI in the viewer's action pill and the gallery's selection bar; dialogs in `ui/gallery/EditDialogs.kt`): a delete removes the file from the phone (Android's own approval prompt when All Files access is not granted) and leaves a `PENDING_DELETE` row flagged `userDeleted`; the next sync moves the NAS copy to `.trash/`. A move changes the `MediaStore` location and queues `PENDING_MOVE`; sync sends a WebDAV `MOVE`, never re-uploading. A name clash on move gets a numeric suffix (`MoveTargets.uniqueName`). Allowed target roots (`MoveTargets.allowedRoots`): photos `DCIM/` and `Pictures/`, videos also `Movies/`. Each edit starts a sync straight away; offline it stays queued in Room.
@@ -95,7 +141,10 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 
 ## Things that will bite you
 
-- **"changed while syncing" photos.** Five old photos on the tablet (under `oldDCIM/`) are skipped on every run because the hash taken before upload differs from the scanned one. They are **not backed up**. The behaviour predates 1.4.0; the cause is not known and there is no issue yet.
+- **Joining a device to a NAS with a different folder layout moves its files** (see above). Check the layouts match before Select all.
+- **The sync log is too short to undo a large run.** Older entries drop off, so a big run cannot be reconstructed from it. Pull the file early if you need the history.
+- **Records can disagree with the file** although size and date match. On the tablet, seven photos had been hashed with their location fields blanked (how Android shows a file to an app without location access; most likely they were scanned before permissions were settled, not confirmed). Upload now re-reads such a record if the NAS has never seen it, and tombstones the old one (`SyncEngine.repair`). Records already on the NAS are not repaired; if one is stale, a delete from the other device would keep the local file and report a mismatch.
+- **Location access on the phone.** The phone does not show `ACCESS_MEDIA_LOCATION` as granted, yet a sample of 80 photos (24 with coordinates) had all been read as the originals. Keep this in mind if backups ever lack location data.
 - **Upload speed is limited by the NAS or its link.** Measured 3.4 to 3.7 MB/s one at a time and 3.6 MB/s with three at once. The tablet's Wi-Fi was at 325 Mbps or more with data queued; during the upload the NAS answered ping in about 96 ms against 4 ms for the router. How the NAS is connected is not known. The 2 to 3 times target of #29 was not met.
 - **The Pictures tab shows every photo on the phone**, not only the synced folders. Deleting a photo from an unsynced folder removes it from the phone only; the NAS is never told, so nothing lands in `.trash/` (the delete dialog now warns about this). Photos deleted from unsynced folders cannot be restored from the NAS.
 - **Android 17 local-network permission.** Apps targeting 37 are silently blocked from local addresses without `ACCESS_LOCAL_NETWORK` (connections just hang and look like a timeout). It is declared and requested at runtime on the first Test connection.
@@ -112,16 +161,17 @@ All sync logic is in `sync/`. UI never touches Room, MediaStore or OkHttp.
 ## What is verified, and where
 
 - **Real phone and NAS:** NAS settings and certificate pinning, test connection, folder selection, upload (the log showed 1626 changes and no problems on 2026-12-24).
-- **Real tablet and NAS (1.3.0 and 1.4.0):** install, NAS setup on port 5001, a large upload, Stop from the app and Resume, three simultaneous upload connections. That upload was still running when this was written.
-- **Unit tests (265, all passing):** the sync rules in `CLAUDE.md`, scope, Check NAS, delete and move, restore, NAS full, status pill and log, NAS folder listing, Select all, Stop (including after a restart), cut-off upload repair, and parallel uploads.
+- **Real tablet and NAS (1.3.0 to 1.5.0):** install, NAS setup on port 5001, a large upload, Stop from the app and Resume, three simultaneous upload connections, repair of seven out-of-date records. About 4,200 actions of that upload were still to run when this was written.
+- **Unit tests (275, all passing):** the sync rules in `CLAUDE.md`, scope, Check NAS, delete and move, restore, NAS full, status pill and log, NAS folder listing, Select all, Stop (including after a restart), cut-off upload repair, parallel uploads, out-of-date record repair, and the Details lines.
 - **Emulator against a stand-in WebDAV server (before Milestone 4):** first sync, downloads, moves, deletes through the fuse, screen lock and dropped connection, Check NAS.
 - **Not yet checked on a device:** Stop from the notification; how the real NAS treats a cut-off upload; downloading a NAS-only folder to a second device; NAS-full alert (does the QNAP answer 507?); delete, move and Recently deleted restore on the real NAS; the worker resuming by itself; Check NAS in detail.
 
 ## Suggested next steps
 
-1. Let the tablet's upload finish, then check the sync log for skipped files and run Menu > Check NAS.
-2. Install 1.4.0 on the phone.
-3. Issue for the "changed while syncing" photos, since they are not backed up.
-4. Find out how the NAS is connected, and check its link speed, CPU and disk during an upload, before any more speed work.
-5. Run the acceptance checks listed under "Not yet checked on a device".
-6. Smaller follow-ups worth an issue when wanted: a clearer message for HTTP 501 (suggest checking the port), the out-of-date text on the NAS settings screen ("syncing arrives in a later update"), an Undo after deleting, a warning when a move leaves the sync scope, a repair for the restore index-write edge case, a full-hash check before upload.
+0. Get approval for #44 (then #45, #46). Install 1.8.0 on the devices when convenient.
+1. Reset and re-sync the tablet (steps under "Current state"), then check its sync log for skipped files.
+2. Run Menu > Check NAS on the new phone, then do the NAS cleanup.
+3. Issues worth writing when the owner wants them (none written yet): preview and confirm before a sync moves many local files, with a "this device's layout wins" choice; block sync when the address has no share name and fix that 403 message; keep a full record of each run's moves.
+4. Run the acceptance checks listed under "Not yet checked on a device".
+5. Find out how the NAS is connected, and check its link speed, CPU and disk during an upload, before any more speed work.
+6. Smaller follow-ups: a clearer message for HTTP 501 (suggest checking the port), the out-of-date text on the NAS settings screen ("syncing arrives in a later update"), an Undo after deleting, a warning when a move leaves the sync scope, a repair for the restore index-write edge case, a full-hash check before upload.
