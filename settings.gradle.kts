@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LocalGallery"
+rootProject.name = "Syncing-Gallery"
 include(":app")
