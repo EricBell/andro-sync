@@ -44,7 +44,7 @@ class SyncForegroundService : Service() {
                             getSystemService(android.app.NotificationManager::class.java).cancel(SyncNotifications.ALERT_ID)
                             notify("Syncing photos", null)
                         }
-                        is SyncState.Syncing -> notify("Syncing photos", state.done to state.total)
+                        is SyncState.Syncing -> notify("Syncing photos", state.done to state.total, state.progress)
                         is SyncState.NasFull -> {
                             notifyNasFull(state.remaining)
                             stopSelf()
@@ -63,9 +63,9 @@ class SyncForegroundService : Service() {
             .notify(SyncNotifications.ALERT_ID, SyncNotifications.buildNasFull(this, remaining))
     }
 
-    private fun notify(title: String, progress: Pair<Int, Int>?) {
+    private fun notify(title: String, progress: Pair<Int, Int>?, text: String? = null) {
         getSystemService(android.app.NotificationManager::class.java)
-            .notify(SyncNotifications.ID, SyncNotifications.build(this, title, progress))
+            .notify(SyncNotifications.ID, SyncNotifications.build(this, title, progress, text))
     }
 
     private fun acquireLocks() {

@@ -19,7 +19,7 @@ object SyncNotifications {
 
     val FOREGROUND_TYPE = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
 
-    fun build(context: Context, title: String, progress: Pair<Int, Int>?): Notification {
+    fun build(context: Context, title: String, progress: Pair<Int, Int>?, text: String? = null): Notification {
         ensureChannel(context)
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -41,7 +41,7 @@ object SyncNotifications {
                 ),
             )
         if (progress != null) {
-            builder.setContentText("${progress.first} of ${progress.second}")
+            builder.setContentText(text ?: "${progress.first} of ${progress.second}")
             builder.setProgress(progress.second, progress.first, false)
         } else {
             builder.setProgress(0, 0, true)
