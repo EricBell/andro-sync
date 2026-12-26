@@ -161,6 +161,9 @@ class GalleryViewModel(
     private val allItems: StateFlow<List<MediaItem>> =
         repository.items.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Everything in the library, whatever folder the grid is showing. */
+    val library: StateFlow<List<MediaItem>> get() = allItems
+
     private data class Browse(
         val sections: List<MonthSection>,
         val folders: List<FolderChip>,

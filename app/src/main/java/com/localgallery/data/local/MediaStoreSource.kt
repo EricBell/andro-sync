@@ -12,6 +12,8 @@ import android.database.Cursor
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -94,6 +96,12 @@ interface MediaStoreSource {
 
     /** Streams the file's bytes for upload. Caller must close it. Throws [IOException] if unreadable. */
     fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream
+
+    /** Whether [openOriginal] returns files exactly as stored. Without this, Android blanks their location data. */
+    fun canReadOriginals(): Boolean
+
+    /** Streams the file exactly as stored, for comparing copies. Caller must close it. */
+    fun openOriginal(mediaStoreId: Long, isVideo: Boolean): InputStream
 
     /**
      * Creates a new item at [relativePath]/[displayName] and fills it via [write]. The item stays hidden from other
@@ -276,6 +284,13 @@ class ContentResolverMediaStoreSource(
 
     override fun openForUpload(mediaStoreId: Long, isVideo: Boolean): InputStream =
         resolver.openInputStream(typedUri(mediaStoreId, isVideo)) ?: throw IOException("Cannot open media $mediaStoreId")
+
+    override fun canReadOriginals(): Boolean =
+        appContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager())
+
+    override fun openOriginal(mediaStoreId: Long, isVideo: Boolean): InputStream =
+        open(originalUri(typedUri(mediaStoreId, isVideo)))
 
     override suspend fun createItem(
         relativePath: String,

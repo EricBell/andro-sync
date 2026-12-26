@@ -55,6 +55,10 @@ import com.localgallery.data.MoveTargets
 import com.localgallery.ui.gallery.DeleteItemsDialog
 import com.localgallery.ui.gallery.GalleryScreen
 import com.localgallery.ui.gallery.MoveItemsDialog
+import com.localgallery.ui.compare.COMPARE_COUNT
+import com.localgallery.ui.compare.CompareScreen
+import com.localgallery.ui.compare.DuplicatesScreen
+import com.localgallery.ui.compare.DuplicatesViewModel
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.gallery.shareMedia
 import com.localgallery.ui.onboarding.Permissions
@@ -90,6 +94,7 @@ fun GalleryApp(
     settingsViewModel: SettingsViewModel,
     folderViewModel: FolderSelectionViewModel,
     deletedViewModel: RecentlyDeletedViewModel,
+    duplicatesViewModel: DuplicatesViewModel,
     windowSizeClass: WindowSizeClass,
     allFilesGranted: Boolean,
     onOpenAllFilesSettings: () -> Unit,
@@ -103,6 +108,9 @@ fun GalleryApp(
 
     var tab by rememberSaveable { mutableStateOf(Tab.Pictures) }
     var viewerHash by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDuplicates by rememberSaveable { mutableStateOf(false) }
+    var compareHashes by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    val library by viewModel.library.collectAsStateWithLifecycle()
     var showNasSettings by rememberSaveable { mutableStateOf(false) }
     var showDeleted by rememberSaveable { mutableStateOf(false) }
     var showLog by rememberSaveable { mutableStateOf(false) }
@@ -234,6 +242,10 @@ fun GalleryApp(
                         onMoveSelection = { pendingEdit = PendingEdit(move = true, hashes = state.selection, fromViewer = false) },
                         onDeleteSelection = { pendingEdit = PendingEdit(move = false, hashes = state.selection, fromViewer = false) },
                         onSelectionDetails = { selectionDetails = visible.filter { it.contentHash in state.selection } },
+                        onCompareSelection = {
+                            compareHashes = ArrayList(visible.map { it.contentHash }.filter { it in state.selection })
+                        },
+                        onRemoveDuplicates = { showDuplicates = true },
                         onDismissMessage = viewModel::dismissMessage,
                         onAllowAll = onOpenAppSettings,
                         onOpenSyncLog = { showLog = true },
@@ -333,6 +345,41 @@ fun GalleryApp(
                 loadMetadata = viewModel::metadata,
             )
         }
+
+        if (showDuplicates) {
+            val duplicates by duplicatesViewModel.state.collectAsStateWithLifecycle()
+            val approval by duplicatesViewModel.approval.collectAsStateWithLifecycle()
+            val approvalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+                duplicatesViewModel.onApprovalResult(result.resultCode == android.app.Activity.RESULT_OK)
+            }
+            LaunchedEffect(Unit) { duplicatesViewModel.open() }
+            LaunchedEffect(approval) {
+                approval?.let { approvalLauncher.launch(IntentSenderRequest.Builder(it.intentSender).build()) }
+            }
+            DuplicatesScreen(
+                state = duplicates,
+                onBack = {
+                    showDuplicates = false
+                    duplicatesViewModel.close()
+                },
+                onRemove = duplicatesViewModel::removeExtras,
+                onCompare = { group -> compareHashes = ArrayList(group.map { it.contentHash }) },
+            )
+        }
+
+        compareHashes?.let { hashes ->
+            val compared = hashes.mapNotNull { hash -> library.firstOrNull { it.contentHash == hash } }
+            // Deleting down to one leaves nothing to compare.
+            LaunchedEffect(compared.size) { if (library.isNotEmpty() && compared.size < COMPARE_COUNT.first) compareHashes = null }
+            if (compared.size >= COMPARE_COUNT.first) {
+                CompareScreen(
+                    items = compared,
+                    onClose = { compareHashes = null },
+                    onDelete = { pendingEdit = PendingEdit(move = false, hashes = setOf(it.contentHash), fromViewer = false) },
+                    loadMetadata = viewModel::metadata,
+                )
+            }
+        }
     }
 
     selectionDetails?.let { DetailsSheet(it, viewModel::metadata, onDismiss = { selectionDetails = null }) }
@@ -354,7 +401,7 @@ fun GalleryApp(
             val syncScope by folderViewModel.syncScope.collectAsStateWithLifecycle()
             DeleteItemsDialog(
                 count = edit.hashes.size,
-                notSynced = syncScope.countOutside(visible.filter { it.contentHash in edit.hashes }.map { it.relativePath }),
+                notSynced = syncScope.countOutside(library.filter { it.contentHash in edit.hashes }.map { it.relativePath }),
                 onConfirm = {
                     pendingEdit = null
                     if (edit.fromViewer) {
