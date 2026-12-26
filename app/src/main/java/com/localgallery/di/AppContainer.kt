@@ -8,6 +8,7 @@ import com.localgallery.data.NasRepository
 import com.localgallery.data.prefs.KeystoreSecretCipher
 import com.localgallery.data.prefs.NasSettingsStore
 import com.localgallery.data.prefs.ViewPrefsStore
+import com.localgallery.data.AlbumEditor
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.MoveApprovals
 import com.localgallery.data.local.ContentResolverMediaStoreSource
@@ -51,6 +52,8 @@ class AppContainer(context: Context) {
     val nasSettingsStore: NasSettingsStore by lazy { NasSettingsStore(appContext.nasDataStore, KeystoreSecretCipher()) }
     val viewPrefsStore: ViewPrefsStore by lazy { ViewPrefsStore(appContext.viewDataStore) }
     val nasRepository: NasRepository by lazy { NasRepository(nasSettingsStore) }
+
+    val albumEditor: AlbumEditor by lazy { AlbumEditor(repository, nasRepository) }
 
     val syncLog: SyncLog by lazy { SyncLog(file = java.io.File(appContext.filesDir, "sync-log.txt")) }
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

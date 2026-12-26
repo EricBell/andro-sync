@@ -51,7 +51,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localgallery.ui.folders.AlbumsScreen
 import com.localgallery.ui.folders.CollectionsScreen
+import com.localgallery.data.Album
+import com.localgallery.data.AlbumEdits
 import com.localgallery.data.MoveTargets
+import com.localgallery.data.folderNameOf
+import com.localgallery.ui.folders.AlbumAction
+import com.localgallery.ui.folders.AlbumNameDialog
+import com.localgallery.ui.folders.MoveAlbumDialog
 import com.localgallery.ui.gallery.MovePreviewDialog
 import com.localgallery.ui.gallery.DeleteItemsDialog
 import com.localgallery.ui.gallery.GalleryScreen
@@ -87,6 +93,8 @@ private data class PendingEdit(
     val fromViewer: Boolean,
     /** Every file of a duplicate check is about to go, so nothing of it would be left. */
     val allChecked: Boolean = false,
+    /** Set when a whole album is being deleted. */
+    val albumName: String? = null,
 )
 
 enum class Tab(val label: String, val icon: ImageVector) {
@@ -137,6 +145,9 @@ fun GalleryApp(
     var selectionDetails by remember { mutableStateOf<List<MediaItem>?>(null) }
     var pendingEdit by remember { mutableStateOf<PendingEdit?>(null) }
     var showFolders by rememberSaveable { mutableStateOf(false) }
+    var namingNewAlbum by rememberSaveable { mutableStateOf(false) }
+    var albumAction by remember { mutableStateOf<Pair<Album, AlbumAction>?>(null) }
+    val newAlbum by viewModel.newAlbum.collectAsStateWithLifecycle()
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
     val folderSummary by folderViewModel.summary.collectAsStateWithLifecycle()
     val nasFolderState by folderViewModel.nasState.collectAsStateWithLifecycle()
@@ -264,6 +275,8 @@ fun GalleryApp(
                         onStopSync = viewModel::stopSync,
                         onResumeSync = viewModel::resumeSync,
                         onReviewMoves = viewModel::reviewHeldMoves,
+                        newAlbumName = newAlbum?.let { folderNameOf(it) },
+                        onCreateAlbum = viewModel::createAlbum,
                         onOpen = { viewerHash = it.contentHash },
                         onStartSelecting = viewModel::startSelecting,
                         onLongPress = { viewModel.enterSelection(it.contentHash) },
@@ -300,6 +313,22 @@ fun GalleryApp(
                         onOpenAlbum = {
                             viewModel.selectFolder(it.relativePath)
                             tab = Tab.Pictures
+                        },
+                        onNewAlbum = { if (state.limitedAccess) onOpenAppSettings() else namingNewAlbum = true },
+                        onAlbumAction = { album, action ->
+                            // With only some photos shared, part of a folder would be left behind.
+                            if (state.limitedAccess) {
+                                onOpenAppSettings()
+                            } else if (action == AlbumAction.DELETE) {
+                                pendingEdit = PendingEdit(
+                                    move = false,
+                                    hashes = AlbumEdits.itemsUnder(library, album.relativePath).map { it.contentHash }.toSet(),
+                                    fromViewer = false,
+                                    albumName = album.name,
+                                )
+                            } else {
+                                albumAction = album to action
+                            }
                         },
                     )
                     Tab.Collections -> CollectionsScreen()
@@ -465,6 +494,31 @@ fun GalleryApp(
 
     selectionDetails?.let { DetailsSheet(it, viewModel::metadata, onDismiss = { selectionDetails = null }) }
 
+    if (namingNewAlbum) {
+        AlbumNameDialog(
+            from = null,
+            library = library,
+            onDone = { path ->
+                namingNewAlbum = false
+                viewModel.startNewAlbum(path)
+                tab = Tab.Pictures
+            },
+            onCancel = { namingNewAlbum = false },
+        )
+    }
+
+    albumAction?.let { (album, action) ->
+        val onDone = { path: String ->
+            albumAction = null
+            viewModel.moveAlbum(album.relativePath, path)
+        }
+        if (action == AlbumAction.RENAME) {
+            AlbumNameDialog(from = album, library = library, onDone = onDone, onCancel = { albumAction = null })
+        } else {
+            MoveAlbumDialog(album, albums, library, onDone = onDone, onCancel = { albumAction = null })
+        }
+    }
+
     pendingEdit?.let { edit ->
         if (edit.move) {
             val chosen = visible.filter { it.contentHash in edit.hashes }
@@ -483,6 +537,7 @@ fun GalleryApp(
             DeleteItemsDialog(
                 count = edit.hashes.size,
                 allChecked = edit.allChecked,
+                albumName = edit.albumName,
                 notSynced = syncScope.countOutside(library.filter { it.contentHash in edit.hashes }.map { it.relativePath }),
                 onConfirm = {
                     pendingEdit = null
