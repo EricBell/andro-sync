@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localgallery.ui.folders.AlbumsScreen
 import com.localgallery.ui.folders.CollectionsScreen
 import com.localgallery.data.MoveTargets
+import com.localgallery.ui.gallery.MovePreviewDialog
 import com.localgallery.ui.gallery.DeleteItemsDialog
 import com.localgallery.ui.gallery.GalleryScreen
 import com.localgallery.ui.gallery.MoveItemsDialog
@@ -182,6 +183,17 @@ fun GalleryApp(
         )
     }
 
+    // Held moves wait their turn, so they are never stacked on the delete question.
+    val heldMoves by viewModel.heldMoves.collectAsStateWithLifecycle()
+    val movePreview by viewModel.movePreview.collectAsStateWithLifecycle()
+    if (movePreview && heldMoves.isNotEmpty() && syncState !is SyncState.AwaitingDeleteConfirmation) {
+        MovePreviewDialog(
+            moves = heldMoves,
+            onConfirm = viewModel::confirmHeldMoves,
+            onCancel = viewModel::declineHeldMoves,
+        )
+    }
+
     // Without All Files Access, Android itself asks before deleting files this app did not create.
     val systemDelete by viewModel.systemDelete.collectAsStateWithLifecycle()
     val systemDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -251,6 +263,7 @@ fun GalleryApp(
                         onRefresh = viewModel::pullToRefresh,
                         onStopSync = viewModel::stopSync,
                         onResumeSync = viewModel::resumeSync,
+                        onReviewMoves = viewModel::reviewHeldMoves,
                         onOpen = { viewerHash = it.contentHash },
                         onStartSelecting = viewModel::startSelecting,
                         onLongPress = { viewModel.enterSelection(it.contentHash) },

@@ -43,6 +43,9 @@ class FakeNas : NasClient {
     /** Go offline after this many successful media transfers. */
     var dropAfterTransfers: Int? = null
 
+    /** Go offline after this many successful moves. */
+    var dropAfterMoves: Int? = null
+
     /** A media transfer of this path never finishes. An upload leaves its first [partialBytes] behind first. */
     var hangOn: String? = null
 
@@ -124,6 +127,7 @@ class FakeNas : NasClient {
         files.remove(from)
         files[to] = bytes
         moves += "$from -> $to"
+        if (moves.size == dropAfterMoves) reachable = false
         return NasResult.Success(Unit)
     }
 

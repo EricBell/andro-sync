@@ -3,6 +3,8 @@ package com.localgallery.sync
 import java.io.IOException
 import java.io.File
 import com.localgallery.data.GalleryRepository
+import com.localgallery.data.MoveKey
+import com.localgallery.data.MoveSide
 import com.localgallery.data.MoveTargets
 import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaDao
@@ -51,7 +53,7 @@ private class NasStepFailure(val error: NasError) : Exception(error.userMessage(
 
 /**
  * The two-way delta sync (CLAUDE.md "Sync Algorithm Rules"): reachability, local scan, fetch the NAS manifest,
- * reconcile each content hash, apply the safety fuse, execute, commit the manifest.
+ * reconcile each content hash, apply the delete and move limits, execute, commit the manifest.
  *
  * Decisions live in [Reconciler] and [DeleteFuse] (pure, unit tested). This class only runs them against the
  * [NasClient], [MediaStoreSource] and Room, and persists the result of every step as it goes, so a sync that is
@@ -72,6 +74,9 @@ class SyncEngine(
 
     suspend fun run(nas: NasClient, options: SyncOptions = SyncOptions(), onProgress: (SyncState) -> Unit = {}): SyncOutcome =
         runLock.withLock { execute(nas, options, onProgress) }
+
+    /** The user agreed to these moves in the preview. */
+    fun approveMoves(keys: Collection<MoveKey>) = repository.moveApprovals.add(keys)
 
     /**
      * Folders with live files in the NAS index, whatever is selected for sync. Read-only. A missing index is an
@@ -344,6 +349,7 @@ class SyncEngine(
         }
         val syncState = if (local.syncState == MediaSyncState.SYNCED) MediaSyncState.PENDING_MOVE else local.syncState
         dao.upsertAll(listOf(local.copy(displayName = name, syncState = syncState, updatedAtMillis = clock())))
+        repository.moveApprovals.add(listOf(MoveKey(local.contentHash, MoveSide.NAS, local.relativePath + name)))
         return ResolveResult(true, "Kept both. This device's file is now $name.")
     }
 
@@ -486,6 +492,8 @@ class SyncEngine(
             is Fetched.Fail -> return fetched.outcome
         }
 
+        // Read before the rows, so an approval added while this run plans is never mistaken for a stale one.
+        val approvedBefore = repository.moveApprovals.all()
         val rows = dao.getAll()
         var planItems = manifest.items
         var check = CheckInfo()
@@ -524,12 +532,22 @@ class SyncEngine(
                     "${(DeleteFuse.MAX_FRACTION * 100).toInt()}% of $libraryCount). Nothing was deleted.",
             )
         }
-        val actions = plan.filter { !it.isDelete } + fuse.allowed
-        log.info("Sync plan: ${actions.size} actions, ${fuse.held.size} deletes held, library $libraryCount.")
+        // Approvals for moves that are no longer planned are finished with.
+        repository.moveApprovals.remove(approvedBefore - plan.mapNotNull { it.moveKey }.toSet())
+        val heldMoves = MoveFuse.held(plan, repository.moveApprovals.all())
+        if (heldMoves.isNotEmpty()) {
+            log.warn(
+                "Move limit: ${heldMoves.size} moves held back (limit: ${MoveFuse.MAX_FILES} files). " +
+                    "Nothing was moved; they are waiting for your OK.",
+            )
+        }
+        val heldKeys = heldMoves.mapTo(HashSet()) { it.contentHash }
+        val actions = plan.filter { !it.isDelete && it.contentHash !in heldKeys } + fuse.allowed
+        log.info("Sync plan: ${actions.size} actions, ${fuse.held.size} deletes and ${heldMoves.size} moves held, library $libraryCount.")
 
         val run = Run(nas, manifest, check)
         try {
-            return perform(nas, run, actions, fuse.held, onProgress)
+            return perform(nas, run, actions, fuse.held, heldMoves, onProgress)
         } catch (e: CancellationException) {
             // Stopped part-way: record what finished, so it is neither lost nor transferred again.
             withContext(NonCancellable) { run.commitQuietly() }
@@ -553,6 +571,7 @@ class SyncEngine(
         run: Run,
         actions: List<SyncAction>,
         held: List<SyncAction>,
+        heldMoves: List<SyncAction>,
         onProgress: (SyncState) -> Unit,
     ): SyncOutcome {
         val halt = AtomicReference<Halt?>(null)
@@ -651,7 +670,12 @@ class SyncEngine(
                     commitFailed(run, failed, waiting)
                 } else {
                     log.info("Sync finished: ${run.summary().changes} changes, ${run.problems.size} problems.")
-                    SyncOutcome.Completed(run.summary(), held.map { it.toPending() }, run.needsSystemDelete.toList())
+                    SyncOutcome.Completed(
+                        run.summary(),
+                        held.map { it.toPending() },
+                        run.needsSystemDelete.toList(),
+                        heldMoves.map { it.toPendingMove() },
+                    )
                 }
             }
         }
@@ -848,8 +872,14 @@ class SyncEngine(
                 is SyncAction.Upload -> upload(action.row)
                 is SyncAction.Download -> download(action.contentHash, action.item)
                 is SyncAction.MarkSynced -> save(action.row.copy(syncState = MediaSyncState.SYNCED, updatedAtMillis = action.item.updatedAtMillis))
-                is SyncAction.MoveRemote -> moveRemote(action.row, action.item)
-                is SyncAction.MoveLocal -> moveLocal(action.row, action.item)
+                is SyncAction.MoveRemote -> {
+                    moveRemote(action.row, action.item)
+                    repository.moveApprovals.remove(listOfNotNull(action.moveKey))
+                }
+                is SyncAction.MoveLocal -> {
+                    moveLocal(action.row, action.item)
+                    repository.moveApprovals.remove(listOfNotNull(action.moveKey))
+                }
                 is SyncAction.TrashRemote -> trashRemote(action.row, action.item)
                 is SyncAction.DeleteLocal -> deleteLocal(action.row, action.item)
                 is SyncAction.Tombstone -> save(action.row.toTombstone(action.row.deletedAtMillis ?: clock()))
@@ -1143,6 +1173,16 @@ class SyncEngine(
         is SyncAction.DeleteLocal -> PendingDelete(row.contentHash, row.displayName, row.relativePath, DeleteDirection.LOCAL)
         is SyncAction.TrashRemote -> PendingDelete(row.contentHash, row.displayName, row.relativePath, DeleteDirection.REMOTE)
         else -> error("Only deletes can be held back")
+    }
+
+    private fun SyncAction.toPendingMove(): PendingMove = when (this) {
+        is SyncAction.MoveLocal -> PendingMove(
+            contentHash, MoveSide.DEVICE, row.relativePath, row.displayName, item.relativePath, item.displayName,
+        )
+        is SyncAction.MoveRemote -> PendingMove(
+            contentHash, MoveSide.NAS, item.relativePath, item.displayName, row.relativePath, row.displayName,
+        )
+        else -> error("Only moves can be held as moves")
     }
 
     private fun nameOf(action: SyncAction): String = when (action) {

@@ -9,6 +9,7 @@ import com.localgallery.data.prefs.KeystoreSecretCipher
 import com.localgallery.data.prefs.NasSettingsStore
 import com.localgallery.data.prefs.ViewPrefsStore
 import com.localgallery.data.GalleryRepository
+import com.localgallery.data.MoveApprovals
 import com.localgallery.data.local.ContentResolverMediaStoreSource
 import com.localgallery.data.local.FingerprintStore
 import com.localgallery.data.local.GalleryDatabase
@@ -43,6 +44,7 @@ class AppContainer(context: Context) {
             mediaStoreSource,
             hasher,
             fingerprints = FingerprintStore(java.io.File(appContext.filesDir, "fingerprints.txt")),
+            moveApprovals = MoveApprovals(java.io.File(appContext.filesDir, "move-approvals.txt")),
         )
     }
 

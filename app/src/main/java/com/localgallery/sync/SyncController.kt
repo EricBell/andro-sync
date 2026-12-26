@@ -54,6 +54,16 @@ class SyncController(
     private val mutableSystemDelete = MutableStateFlow<SystemDeleteRequest?>(null)
     val systemDelete: StateFlow<SystemDeleteRequest?> = mutableSystemDelete
 
+    private val mutableHeldMoves = MutableStateFlow<List<PendingMove>>(emptyList())
+
+    /** Moves the last finished sync held back. Separate from [state], so held deletes can wait at the same time. */
+    val heldMoves: StateFlow<List<PendingMove>> = mutableHeldMoves
+
+    private val mutableMovePreview = MutableStateFlow(false)
+
+    /** Whether the preview of [heldMoves] should be on screen. */
+    val movePreview: StateFlow<Boolean> = mutableMovePreview
+
     /** What the last sync ended with (survives restarts), for the status pill. */
     val lastSync: Flow<LastSync> = nasRepository.lastSync
 
@@ -196,7 +206,10 @@ class SyncController(
             if (automatic && clock() - lastFinishedMillis < AUTO_SYNC_MIN_GAP_MS) return mutableState.value
             val settings = nasRepository.settings.first()
             hideSecrets(settings)
-            if (!settings.isConfigured) return set(SyncState.NotConfigured)
+            if (!settings.isConfigured) {
+                mutableHeldMoves.value = emptyList()
+                return set(SyncState.NotConfigured)
+            }
             if (!localNetworkAllowed()) {
                 log.warn("Local network access is not allowed for this app, so the NAS cannot be reached.")
                 return set(SyncState.Error("Allow local network access for this app in its settings so it can reach your NAS."))
@@ -204,6 +217,7 @@ class SyncController(
             val folders = nasRepository.syncedFolders.first()
             if (folders.isEmpty()) {
                 log.info("No folders are selected for sync, so nothing was synced.")
+                mutableHeldMoves.value = emptyList()
                 return set(SyncState.NoFoldersSelected)
             }
             val nas = nasRepository.client(settings) ?: return set(SyncState.NotConfigured)
@@ -218,6 +232,7 @@ class SyncController(
                 verifyNas = verifyNas,
             )
             if (!options.allowDeletes) log.info("First sync with this NAS: copying only, no deletes.")
+            mutableMovePreview.value = false
             mutableState.value = SyncState.Checking
             keepAlive()
             val outcome = try {
@@ -273,6 +288,8 @@ class SyncController(
         is SyncOutcome.Completed -> {
             nasRepository.recordSync(clock(), outcome.summary.problems.size)
             if (outcome.needsSystemDelete.isNotEmpty()) offerSystemDelete(outcome.needsSystemDelete)
+            mutableHeldMoves.value = outcome.heldMoves
+            mutableMovePreview.value = outcome.heldMoves.isNotEmpty()
             if (outcome.heldDeletes.isNotEmpty()) {
                 SyncState.AwaitingDeleteConfirmation(outcome.heldDeletes)
             } else {
@@ -320,6 +337,29 @@ class SyncController(
             log.info("User declined the held deletes; nothing was deleted.")
             mutableState.value = SyncState.Idle
         }
+    }
+
+    /** The user agreed to the previewed moves. They are saved, so an interrupted run does not ask again. */
+    fun confirmMoves() {
+        val held = mutableHeldMoves.value
+        if (held.isEmpty()) return
+        engine.approveMoves(held.map { it.key })
+        mutableHeldMoves.value = emptyList()
+        mutableMovePreview.value = false
+        log.info("User confirmed ${held.size} held moves.")
+        requestSync(automatic = false, userRequested = true)
+    }
+
+    /** "Not now". Nothing is moved; the next sync asks again. */
+    fun declineMoves() {
+        if (!mutableMovePreview.value) return
+        mutableMovePreview.value = false
+        log.info("User declined the ${mutableHeldMoves.value.size} held moves for now; nothing was moved.")
+    }
+
+    /** Shows the preview again, from the status pill. */
+    fun reviewMoves() {
+        if (mutableHeldMoves.value.isNotEmpty()) mutableMovePreview.value = true
     }
 
     private fun set(state: SyncState): SyncState {

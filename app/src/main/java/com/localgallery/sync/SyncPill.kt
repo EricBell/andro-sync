@@ -6,14 +6,28 @@ enum class PillKind { NEUTRAL, BUSY, OK, WARN, ERROR }
 enum class PillAction { STOP, RESUME }
 
 /** The one-line sync status shown at the top of the Pictures tab. */
-data class SyncPill(val text: String, val kind: PillKind, val action: PillAction? = null)
+data class SyncPill(
+    val text: String,
+    val kind: PillKind,
+    val action: PillAction? = null,
+    /** Tapping it shows the held moves instead of the sync log. */
+    val reviewsMoves: Boolean = false,
+)
 
 /** The result of the last finished sync, kept across app restarts so the pill is right at launch. */
 data class LastSync(val atMillis: Long? = null, val skipped: Int = 0, val notBackedUp: Int = 0, val stopped: Boolean = false)
 
 /** Pure mapping from what sync is doing (and what it last did) to the status pill. */
 object SyncPills {
-    fun of(state: SyncState, last: LastSync, nowMillis: Long): SyncPill = when (state) {
+    fun of(state: SyncState, last: LastSync, nowMillis: Long, heldMoves: Int = 0): SyncPill {
+        val atRest = state is SyncState.Completed || state == SyncState.Idle && !last.stopped
+        if (heldMoves > 0 && atRest) {
+            return SyncPill("$heldMoves move(s) waiting for your OK", PillKind.WARN, reviewsMoves = true)
+        }
+        return forState(state, last, nowMillis)
+    }
+
+    private fun forState(state: SyncState, last: LastSync, nowMillis: Long): SyncPill = when (state) {
         SyncState.NotConfigured -> SyncPill("NAS not set up", PillKind.NEUTRAL)
         SyncState.NoFoldersSelected -> SyncPill("No folders chosen to sync", PillKind.NEUTRAL)
         SyncState.Checking -> SyncPill("Checking NAS…", PillKind.BUSY, PillAction.STOP)

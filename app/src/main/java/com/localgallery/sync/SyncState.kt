@@ -1,5 +1,7 @@
 package com.localgallery.sync
 
+import com.localgallery.data.MoveKey
+import com.localgallery.data.MoveSide
 import com.localgallery.data.local.MediaEntity
 import com.localgallery.data.remote.ManifestItem
 
@@ -19,6 +21,18 @@ data class PendingDelete(
     val relativePath: String,
     val direction: DeleteDirection,
 )
+
+/** A move held back until the user has seen it. Folders end in `/`. */
+data class PendingMove(
+    val contentHash: String,
+    val side: MoveSide,
+    val fromFolder: String,
+    val fromName: String,
+    val toFolder: String,
+    val toName: String,
+) {
+    val key: MoveKey get() = MoveKey(contentHash, side, toFolder + toName)
+}
 
 /** Counts for the last sync, for the status line and the sync log. */
 data class SyncSummary(
@@ -93,6 +107,7 @@ sealed interface SyncOutcome {
         val summary: SyncSummary,
         val heldDeletes: List<PendingDelete>,
         val needsSystemDelete: List<SystemDeleteItem>,
+        val heldMoves: List<PendingMove> = emptyList(),
     ) : SyncOutcome
 
     data object Offline : SyncOutcome

@@ -104,6 +104,7 @@ fun GalleryScreen(
     onOpenSyncLog: () -> Unit,
     onStopSync: () -> Unit,
     onResumeSync: () -> Unit,
+    onReviewMoves: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -127,7 +128,7 @@ fun GalleryScreen(
                 }
             }
             if (state.limitedAccess) LimitedAccessBanner(onAllowAll)
-            state.pill?.let { StatusPill(it, onOpenSyncLog, onStopSync, onResumeSync) }
+            state.pill?.let { StatusPill(it, if (it.reviewsMoves) onReviewMoves else onOpenSyncLog, onStopSync, onResumeSync) }
             state.message?.let { MessageBanner(it, onDismissMessage) }
 
             PullToRefreshBox(
@@ -413,7 +414,7 @@ private fun LimitedAccessBanner(onAllowAll: () -> Unit) {
     }
 }
 
-/** One line of sync status; tapping it opens the sync log. */
+/** One line of sync status; tapping it opens the sync log, or the held moves when some are waiting. */
 @Composable
 private fun StatusPill(pill: SyncPill, onClick: () -> Unit, onStop: () -> Unit, onResume: () -> Unit) {
     val color = when (pill.kind) {
