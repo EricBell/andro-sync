@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.localgallery.ui.compare.DuplicatesViewModel
+import com.localgallery.ui.conflicts.ConflictsViewModel
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.onboarding.MediaAccess
 import com.localgallery.ui.onboarding.Permissions
@@ -36,6 +37,7 @@ fun AppRoot(
     folderViewModel: FolderSelectionViewModel,
     deletedViewModel: RecentlyDeletedViewModel,
     duplicatesViewModel: DuplicatesViewModel,
+    conflictsViewModel: ConflictsViewModel,
     windowSizeClass: WindowSizeClass,
 ) {
     val context = LocalContext.current
@@ -81,6 +83,7 @@ fun AppRoot(
             folderViewModel = folderViewModel,
             deletedViewModel = deletedViewModel,
             duplicatesViewModel = duplicatesViewModel,
+            conflictsViewModel = conflictsViewModel,
             windowSizeClass = windowSizeClass,
             allFilesGranted = status.allFiles,
             onOpenAllFilesSettings = { context.openAllFilesSettings() },

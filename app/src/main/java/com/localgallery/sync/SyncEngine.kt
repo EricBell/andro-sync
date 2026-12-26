@@ -1,5 +1,7 @@
 package com.localgallery.sync
 
+import java.io.IOException
+import java.io.File
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.MoveTargets
 import com.localgallery.data.local.DeleteResult
@@ -63,6 +65,7 @@ class SyncEngine(
     private val log: SyncLog = SyncLog(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    val conflicts: ConflictStore = ConflictStore(),
 ) {
     /** Only one sync at a time, whether it was started by the UI or by WorkManager. */
     private val runLock = Mutex()
@@ -197,6 +200,219 @@ class SyncEngine(
         }
         run.commit()?.let { failed += it }
         RestoreResult(restored, renamed, notInTrash, failed, offline)
+    }
+
+    /** Both sides of [conflict] as they are now. Read-only apart from re-reading this device. */
+    suspend fun inspectConflict(nas: NasClient, conflict: NameConflict, fullAccess: Boolean = true): ConflictLookup =
+        runLock.withLock {
+            when (val state = readConflict(nas, conflict, fullAccess)) {
+                is ConflictState.Fail -> ConflictLookup.Failed(state.message)
+                is ConflictState.Ok -> {
+                    // Settled elsewhere (another device, or by hand): drop it from the list.
+                    if (!state.sides.isOpen) conflicts.remove(conflict)
+                    ConflictLookup.Found(state.sides)
+                }
+            }
+        }
+
+    /** Copies the NAS file of a conflict into [into], so it can be looked at. */
+    suspend fun fetchConflictCopy(nas: NasClient, path: String, into: File): String? = withContext(ioDispatcher) {
+        into.parentFile?.mkdirs()
+        val result = into.outputStream().use { nas.getFile(path, it) }
+        if (result is NasResult.Failure) {
+            into.delete()
+            result.error.userMessage()
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Settles a name conflict the way the user chose. [seen] is what they were shown; if either side has changed
+     * since, nothing is done. Nothing on the NAS is overwritten or hard-deleted.
+     */
+    suspend fun resolveConflict(
+        nas: NasClient,
+        conflict: NameConflict,
+        choice: ConflictChoice,
+        seen: ConflictSides,
+        fullAccess: Boolean = true,
+    ): ResolveResult = runLock.withLock {
+        val state = when (val read = readConflict(nas, conflict, fullAccess)) {
+            is ConflictState.Fail -> return@withLock ResolveResult(false, read.message)
+            is ConflictState.Ok -> read
+        }
+        val sides = state.sides
+        val changed = ResolveResult(false, "The files changed while you were looking. Open the conflict again.")
+        if (!sides.isOpen || sides.local?.contentHash != seen.local?.contentHash || sides.nasPath != seen.nasPath ||
+            sides.nasHash != seen.nasHash || sides.nasSize != seen.nasSize
+        ) {
+            return@withLock changed
+        }
+        val local = sides.local
+        if (local != null) {
+            val current = try {
+                withContext(ioDispatcher) {
+                    mediaStore.openForHashing(checkNotNull(local.mediaStoreId), local.isVideo).use { hasher.fastHash(it) }
+                }
+            } catch (e: IOException) {
+                null
+            }
+            if (current != local.contentHash) return@withLock changed
+        }
+        // Once started, a choice is carried through or undone, even if the screen is closed.
+        val result = withContext(NonCancellable) {
+            when (choice) {
+                ConflictChoice.KEEP_BOTH -> keepBoth(state)
+                ConflictChoice.KEEP_DEVICE -> keepDevice(nas, state)
+                ConflictChoice.KEEP_NAS -> keepNas(nas, state)
+            }
+        }
+        if (result.done) {
+            conflicts.remove(conflict)
+            log.info("Name conflict settled for ${conflict.path}: ${result.message}")
+        } else {
+            log.warn("Name conflict not settled for ${conflict.path}: ${result.message}")
+        }
+        result
+    }
+
+    private sealed interface ConflictState {
+        class Ok(val sides: ConflictSides, val manifest: ManifestDto, val rows: List<MediaEntity>, val folderNames: List<String>) :
+            ConflictState
+
+        class Fail(val message: String) : ConflictState
+    }
+
+    private suspend fun readConflict(nas: NasClient, conflict: NameConflict, fullAccess: Boolean): ConflictState {
+        (nas.checkConnection() as? NasResult.Failure)?.let { return ConflictState.Fail(it.error.userMessage()) }
+        try {
+            repository.refresh(fullAccess)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ConflictState.Fail("Could not read this device's photos: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val manifest = when (val fetched = fetchManifest(nas)) {
+            is Fetched.Ok -> fetched.manifest
+            is Fetched.Fail -> return ConflictState.Fail(
+                (fetched.outcome as? SyncOutcome.Failed)?.message ?: "Your NAS isn't reachable right now.",
+            )
+        }
+        val entries = when (val listed = nas.listFiles(conflict.relativePath)) {
+            is NasResult.Success -> listed.value.filter { !it.isDirectory }
+            is NasResult.Failure ->
+                if (listed.error is NasError.NotFound) emptyList() else return ConflictState.Fail(listed.error.userMessage())
+        }
+        val rows = dao.getAll()
+        val local = rows.firstOrNull {
+            it.mediaStoreId != null && !it.syncState.isDeleted && it.relativePath.equals(conflict.relativePath, true) &&
+                it.displayName.equals(conflict.displayName, true)
+        }
+        val indexed = manifest.items.entries.filter { (_, item) -> !item.isDeleted && item.remotePath.lowercase() == conflict.key }
+        // Prefer an index entry that is not this device's own file.
+        val entry = indexed.firstOrNull { it.key != local?.contentHash } ?: indexed.firstOrNull()
+        val file = entries.firstOrNull { it.name == (entry?.value?.displayName ?: conflict.displayName) }
+            ?: entries.firstOrNull { it.name.equals(conflict.displayName, ignoreCase = true) }
+        val sides = ConflictSides(
+            local = local,
+            nasHash = entry?.key,
+            nasItem = entry?.value,
+            nasPath = file?.let { conflict.relativePath + it.name },
+            nasSize = file?.sizeBytes ?: 0,
+        )
+        return ConflictState.Ok(sides, manifest, rows, entries.map { it.name })
+    }
+
+    /** Renames this device's file. Nothing is removed; the next sync uploads it and downloads the NAS one. */
+    private suspend fun keepBoth(state: ConflictState.Ok): ResolveResult {
+        val local = state.sides.local
+            ?: return ResolveResult(false, "The app can't see a file of that name on this device, so it can't rename it.")
+        val taken = java.util.TreeSet(String.CASE_INSENSITIVE_ORDER)
+        taken += state.folderNames
+        taken += state.rows.filter { !it.syncState.isDeleted && it.relativePath.equals(local.relativePath, true) }.map { it.displayName }
+        taken += state.manifest.items.values
+            .filter { !it.isDeleted && it.relativePath.equals(local.relativePath, true) }
+            .map { it.displayName }
+        val name = MoveTargets.uniqueName(local.displayName, taken)
+        try {
+            mediaStore.move(checkNotNull(local.mediaStoreId), local.isVideo, local.relativePath, name)
+        } catch (e: SecurityException) {
+            return ResolveResult(false, "Android didn't allow the rename. Allow All files access in Menu, then try again.")
+        } catch (e: Exception) {
+            return ResolveResult(false, "Couldn't rename it: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val syncState = if (local.syncState == MediaSyncState.SYNCED) MediaSyncState.PENDING_MOVE else local.syncState
+        dao.upsertAll(listOf(local.copy(displayName = name, syncState = syncState, updatedAtMillis = clock())))
+        return ResolveResult(true, "Kept both. This device's file is now $name.")
+    }
+
+    /** Puts the NAS file in the NAS trash, so this device's file can be uploaded. */
+    private suspend fun keepDevice(nas: NasClient, state: ConflictState.Ok): ResolveResult {
+        val sides = state.sides
+        if (sides.local == null) return ResolveResult(false, "The app can't see a file of that name on this device.")
+        val path = checkNotNull(sides.nasPath)
+        val hash = sides.nasHash
+        val item = sides.nasItem
+        if (hash != null && state.rows.any { it.contentHash == hash && it.mediaStoreId != null && !it.syncState.isDeleted }) {
+            return ResolveResult(false, "The NAS file is also on this device under another name. Use Keep both.")
+        }
+        if (hash == null || item == null) {
+            (nas.trashFile(path) as? NasResult.Failure)?.let { return ResolveResult(false, it.error.userMessage()) }
+            return ResolveResult(true, "The NAS file is in the NAS trash; this device's file will be uploaded.")
+        }
+        // Index first: if the move then fails, the file is still in place and the entry is put back.
+        val run = Run(nas, state.manifest)
+        val deletedAt = maxOf(clock(), item.updatedAtMillis + 1)
+        run.recordRestore(hash, item.copy(isDeleted = true, updatedAtMillis = deletedAt))
+        run.commit()?.let { return ResolveResult(false, it) }
+        val moved = nas.trashFile(path)
+        if (moved is NasResult.Failure) {
+            run.recordRestore(hash, item.copy(updatedAtMillis = deletedAt + 1))
+            val undone = run.commit()
+            return ResolveResult(false, moved.error.userMessage() + (undone?.let { " The NAS index could not be put back: $it" } ?: ""))
+        }
+        return ResolveResult(true, "The NAS file is in Recently deleted; this device's file will be uploaded.")
+    }
+
+    /** Saves this device's file in the NAS trash, then removes it, so the NAS one can be downloaded. */
+    private suspend fun keepNas(nas: NasClient, state: ConflictState.Ok): ResolveResult {
+        val sides = state.sides
+        val local = sides.local
+        if (local == null || !sides.canKeepNas) return ResolveResult(false, "There is no indexed NAS file to replace it with.")
+        if (state.manifest.items[local.contentHash]?.isDeleted == false) {
+            return ResolveResult(false, "This device's file is also on the NAS under another name. Use Keep both.")
+        }
+        val id = checkNotNull(local.mediaStoreId)
+        val upload = NasUpload(local.sizeBytes, local.mimeType) { mediaStore.openForUpload(id, local.isVideo) }
+        val folder = ".trash/" + local.relativePath
+        var name = local.displayName
+        var attempts = 0
+        while (true) {
+            val put = nas.putFile(folder + name, upload) as? NasResult.Failure ?: break
+            val error = put.error
+            if (error is NasError.Other && error.httpCode == 412 && ++attempts < MAX_NAME_TRIES) {
+                val dot = local.displayName.lastIndexOf('.').takeIf { it > 0 } ?: local.displayName.length
+                name = local.displayName.substring(0, dot) + " (conflict ${clock() + attempts})" + local.displayName.substring(dot)
+                continue
+            }
+            return ResolveResult(false, "Couldn't save a copy on the NAS, so nothing was removed. ${error.userMessage()}")
+        }
+        val saved = (nas.listFiles(folder) as? NasResult.Success)?.value?.firstOrNull { it.name == name }
+        if (saved?.sizeBytes != local.sizeBytes) {
+            return ResolveResult(false, "The copy saved on the NAS is incomplete, so nothing was removed.")
+        }
+        return when (val removed = mediaStore.delete(id, local.isVideo)) {
+            DeleteResult.Deleted, DeleteResult.AlreadyGone -> {
+                dao.upsertAll(
+                    listOf(local.copy(syncState = MediaSyncState.DELETED_TOMBSTONE, mediaStoreId = null, deletedAtMillis = clock())),
+                )
+                ResolveResult(true, "Removed from this device (a copy is at $folder$name on the NAS); the NAS file will be downloaded.")
+            }
+            DeleteResult.NeedsUserConfirmation ->
+                ResolveResult(false, "Nothing was removed. Allow All files access in Menu, then try again.")
+            is DeleteResult.Failed -> ResolveResult(false, "Nothing was removed: ${removed.message}")
+        }
     }
 
     private sealed interface TrashLookup {
@@ -424,6 +640,7 @@ class SyncEngine(
         }
 
         val waiting = uploads.size - uploadsHandled
+        if (halt.get() == null) conflicts.replace(run.clashes) else conflicts.add(run.clashes)
         return when (val reason = halt.get()) {
             Halt.ConnectionLost -> interrupted(run, done, actions.size)
             Halt.NasFull -> nasFull(run, done, actions.size, waiting)
@@ -573,6 +790,11 @@ class SyncEngine(
     private inner class Run(private val nas: NasClient, private var base: ManifestDto, private val check: CheckInfo = CheckInfo()) {
         private val changes = LinkedHashMap<String, ManifestItem>()
         val problems = ArrayList<String>()
+        val clashes = ArrayList<NameConflict>()
+
+        fun clash(relativePath: String, displayName: String) {
+            synchronized(clashes) { clashes += NameConflict(relativePath, displayName) }
+        }
 
         /** True once a write to the NAS was refused for lack of space. */
         var storageFull = false
@@ -664,6 +886,7 @@ class SyncEngine(
                         if (there?.sha256 != fullHash) {
                             if (there == null || !isCutOffCopy(row, there)) {
                                 problem("${row.displayName}: a different file with that name already exists in $path's folder on the NAS; skipped.")
+                                clash(row.relativePath, row.displayName)
                                 return
                             }
                             // An upload that was cut off left the start of this file behind. Keep it in the trash, then retry.
@@ -755,6 +978,7 @@ class SyncEngine(
             }
             if (created.displayName != item.displayName) {
                 discard("a different file already has that name in ${item.relativePath}; skipped.")
+                clash(item.relativePath, item.displayName)
                 return
             }
             if (item.sha256 != null && digest.digest().toHex() != item.sha256) {

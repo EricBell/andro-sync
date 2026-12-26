@@ -122,6 +122,10 @@ class FakeMediaStoreSource : MediaStoreSource {
         return pictures[mediaStoreId] ?: throw IOException("cannot decode")
     }
 
+    override suspend fun readFileMetadata(file: java.io.File, isVideo: Boolean) = MediaMetadata()
+    override fun fingerprintFile(file: java.io.File, isVideo: Boolean): Pair<com.localgallery.data.Fingerprint, Long> =
+        throw IOException("cannot decode")
+
     var originalsReadable = true
     override fun canReadOriginals() = originalsReadable
     override fun openOriginal(mediaStoreId: Long, isVideo: Boolean): InputStream = openForUpload(mediaStoreId, isVideo)

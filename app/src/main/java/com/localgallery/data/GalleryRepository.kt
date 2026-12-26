@@ -12,6 +12,7 @@ import android.content.IntentSender
 import com.localgallery.sync.Hasher
 import com.localgallery.sync.SystemDeleteItem
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -111,6 +112,28 @@ class GalleryRepository(
 
     /** What the file itself records. Throws [java.io.IOException] if it cannot be read. */
     suspend fun metadata(item: MediaItem): MediaMetadata = mediaStore.readMetadata(item.mediaStoreId, item.isVideo)
+
+    /** [metadata] for a fetched NAS copy. */
+    suspend fun fileMetadata(file: java.io.File, isVideo: Boolean): MediaMetadata = mediaStore.readFileMetadata(file, isVideo)
+
+    /** Whether a fetched NAS copy looks like [item]. */
+    suspend fun compareWithFile(item: MediaItem, file: java.io.File, isVideo: Boolean): FileComparison = withContext(ioDispatcher) {
+        val other = try {
+            mediaStore.fingerprintFile(file, isVideo)
+        } catch (e: java.io.IOException) {
+            null
+        }
+        val mine = fingerprint(item)
+        val noun = if (isVideo) "recording" else "picture"
+        val text = when {
+            item.isVideo != isVideo -> "Different: one is a photo and one a video."
+            other == null || mine == null || !other.first.isUsable || !mine.isUsable -> "Couldn't compare the two."
+            (!isVideo || abs(item.durationMs - other.second) <= 500) &&
+                (mine.difference(other.first) ?: Double.MAX_VALUE) <= SAME_PICTURE_LIMIT -> "Looks like the same $noun."
+            else -> "These look different."
+        }
+        FileComparison(text, other?.second ?: 0)
+    }
 
     /** Emits when the system media index changes. Callers should debounce and then [refresh]. */
     fun deviceChanges(): Flow<Unit> = mediaStore.changes()

@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.localgallery.ui.compare.DuplicatesViewModel
+import com.localgallery.ui.conflicts.ConflictsViewModel
 import com.localgallery.ui.gallery.GalleryViewModel
 import com.localgallery.ui.navigation.AppRoot
 import com.localgallery.ui.settings.FolderSelectionViewModel
@@ -39,6 +40,14 @@ class MainActivity : ComponentActivity() {
         DuplicatesViewModel.Factory((application as LocalGalleryApp).container.repository)
     }
 
+    private val conflictsViewModel: ConflictsViewModel by viewModels {
+        ConflictsViewModel.Factory(
+            (application as LocalGalleryApp).container.syncController,
+            (application as LocalGalleryApp).container.repository,
+            java.io.File(cacheDir, "conflict"),
+        )
+    }
+
     private val deletedViewModel: RecentlyDeletedViewModel by viewModels {
         RecentlyDeletedViewModel.Factory((application as LocalGalleryApp).container.syncController)
     }
@@ -63,6 +72,7 @@ class MainActivity : ComponentActivity() {
                     folderViewModel = folderViewModel,
                     deletedViewModel = deletedViewModel,
                     duplicatesViewModel = duplicatesViewModel,
+                    conflictsViewModel = conflictsViewModel,
                     windowSizeClass = calculateWindowSizeClass(this),
                 )
             }

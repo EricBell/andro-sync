@@ -35,6 +35,9 @@ data class RemovalOutcome(
     val failed: List<String> = emptyList(),
 )
 
+/** How a fetched NAS copy compares with a file here; the length is 0 for photos. */
+data class FileComparison(val text: String, val fileDurationMs: Long)
+
 /** The verdict on a hand-picked set of items. Anything in none of the lists matched nothing else in the set. */
 data class SelectionCheck(
     /** Content hashes of items that look the same. */
