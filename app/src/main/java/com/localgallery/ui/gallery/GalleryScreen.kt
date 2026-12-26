@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -116,9 +118,12 @@ fun GalleryScreen(
                     onToggleAll = onSelectAll,
                 )
             } else {
-                TopBar(mode, onModeChange, onStartSelecting, onRefresh, onRemoveDuplicates)
-                if (state.folders.size > 1) {
-                    FolderChips(state, onSelectFolder)
+                TopBar(mode, onModeChange, onStartSelecting, onRefresh, onRemoveDuplicates) { stripModifier ->
+                    if (state.folders.size > 1) {
+                        FolderChips(state, onSelectFolder, stripModifier)
+                    } else {
+                        Spacer(stripModifier)
+                    }
                 }
             }
             if (state.limitedAccess) LimitedAccessBanner(onAllowAll)
@@ -266,6 +271,8 @@ private fun TopBar(
     onStartSelecting: () -> Unit,
     onRefresh: () -> Unit,
     onRemoveDuplicates: () -> Unit,
+    /** Fills the space between the mode and the menu; it must use the modifier it is given. */
+    middle: @Composable (Modifier) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -273,7 +280,7 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ModeMenu(mode, onModeChange)
-        Spacer(Modifier.weight(1f))
+        middle(Modifier.weight(1f))
         Box {
             IconButton(onClick = { menuOpen = true }) {
                 Icon(GalleryIcons.More, contentDescription = "More options", modifier = Modifier.size(28.dp))
@@ -353,11 +360,22 @@ private fun SelectionTopBar(
 }
 
 @Composable
-private fun FolderChips(state: GalleryUiState, onSelectFolder: (String?) -> Unit) {
+private fun FolderChips(state: GalleryUiState, onSelectFolder: (String?) -> Unit, modifier: Modifier = Modifier) {
+    val listState = rememberLazyListState()
+    // Keeps the chosen folder in sight, e.g. after opening an album: the strip is narrow. "All" is item 0.
+    val chosen = state.folders.indexOfFirst { it.relativePath == state.selectedFolder } + 1
+    LaunchedEffect(chosen) {
+        val info = listState.layoutInfo
+        val visible = info.visibleItemsInfo.any {
+            it.index == chosen && it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset
+        }
+        if (!visible) listState.scrollToItem(chosen)
+    }
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(bottom = 4.dp),
+        modifier = modifier,
     ) {
         item(key = "all") {
             FilterChip(
