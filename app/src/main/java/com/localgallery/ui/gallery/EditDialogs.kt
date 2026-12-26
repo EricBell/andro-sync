@@ -32,7 +32,7 @@ import com.localgallery.ui.theme.GalleryColors
 
 /** One confirmation for the whole selection, always (a single photo or many). */
 @Composable
-fun DeleteItemsDialog(count: Int, notSynced: Int, onConfirm: () -> Unit, onCancel: () -> Unit) {
+fun DeleteItemsDialog(count: Int, notSynced: Int, onConfirm: () -> Unit, onCancel: () -> Unit, allChecked: Boolean = false) {
     val noun = if (count == 1) "photo or video" else "photos and videos"
     AlertDialog(
         onDismissRequest = onCancel,
@@ -44,6 +44,13 @@ fun DeleteItemsDialog(count: Int, notSynced: Int, onConfirm: () -> Unit, onCance
                         "folder, and the other device removes it too. If the NAS is not reachable now, this waits until it is.",
                     fontSize = 14.sp,
                 )
+                if (allChecked) {
+                    Text(
+                        "You ticked every file in this check, so none of them will be left.",
+                        color = GalleryColors.Warn,
+                        fontSize = 14.sp,
+                    )
+                }
                 if (notSynced > 0) {
                     val which = if (notSynced == count) {
                         if (count == 1) "This one is" else "These are"

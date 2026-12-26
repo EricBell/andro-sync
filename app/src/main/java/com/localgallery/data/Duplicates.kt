@@ -35,19 +35,29 @@ data class RemovalOutcome(
     val failed: List<String> = emptyList(),
 )
 
+/** The verdict on a hand-picked set of items. Anything in none of the lists matched nothing else in the set. */
+data class SelectionCheck(
+    /** Content hashes of items that look the same. */
+    val same: List<List<String>> = emptyList(),
+    /** Items that could not be judged: unreadable, or too dark or plain to tell apart. */
+    val unknown: Set<String> = emptySet(),
+)
+
 /** How far apart two video lengths may be and still count as the same. */
 private const val SAME_LENGTH_MS = 500L
 
-/** Videos of about the same length, in groups of two or more. */
-fun sameLengthGroups(items: List<MediaItem>): List<List<MediaItem>> {
-    val groups = ArrayList<MutableList<MediaItem>>()
-    for (item in items.filter { it.isVideo && it.durationMs > 0 }.sortedBy { it.durationMs }) {
-        val group = groups.lastOrNull()
-        if (group != null && abs(item.durationMs - group.first().durationMs) <= SAME_LENGTH_MS) {
-            group += item
-        } else {
-            groups += mutableListOf(item)
-        }
+fun sameLength(a: MediaItem, b: MediaItem): Boolean = abs(a.durationMs - b.durationMs) <= SAME_LENGTH_MS
+
+/** Videos that have at least one other of about the same length. Only these are worth looking at. */
+fun sameLengthCandidates(items: List<MediaItem>): List<MediaItem> {
+    val videos = items.filter { it.isVideo && it.durationMs > 0 }.sortedBy { it.durationMs }
+    return videos.filterIndexed { i, video ->
+        (i > 0 && sameLength(video, videos[i - 1])) || (i < videos.lastIndex && sameLength(video, videos[i + 1]))
     }
-    return groups.filter { it.size > 1 }
 }
+
+/** Closest matches first, then the most space to be had by keeping only the largest. */
+fun sortMatches(matches: List<Match<MediaItem>>): List<Match<MediaItem>> = matches.sortedWith(
+    compareBy<Match<MediaItem>> { it.difference.toInt() }
+        .thenByDescending { match -> match.members.sumOf { it.sizeBytes } - match.members.maxOf { it.sizeBytes } },
+)

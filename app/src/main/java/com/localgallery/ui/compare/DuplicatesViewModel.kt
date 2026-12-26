@@ -6,7 +6,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.localgallery.data.ExtraCopy
 import com.localgallery.data.GalleryRepository
+import com.localgallery.data.Match
 import com.localgallery.data.MediaItem
+import com.localgallery.data.SelectionCheck
 import com.localgallery.sync.SystemDeleteRequest
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
@@ -22,10 +24,15 @@ data class DuplicatesState(
     val total: Int = 0,
     val removing: Boolean = false,
     val extras: List<ExtraCopy> = emptyList(),
-    val likely: List<List<MediaItem>> = emptyList(),
+    val likely: List<Match<MediaItem>> = emptyList(),
+    /** Progress through the videos being looked at; null when that is finished. */
+    val looking: Pair<Int, Int>? = null,
     val errors: List<String> = emptyList(),
     val message: String? = null,
 )
+
+/** The result of "Check duplicates" on a selection; [result] is null while it is running. */
+data class CheckState(val result: SelectionCheck? = null, val error: String? = null)
 
 /** The "Remove duplicates" screen: exact copies to remove, and videos that only look alike. */
 class DuplicatesViewModel(private val repository: GalleryRepository) : ViewModel() {
@@ -35,6 +42,36 @@ class DuplicatesViewModel(private val repository: GalleryRepository) : ViewModel
     /** Android's own delete prompt, when extra copies cannot be removed silently. */
     private val approvalFlow = MutableStateFlow<SystemDeleteRequest?>(null)
     val approval: StateFlow<SystemDeleteRequest?> = approvalFlow
+
+    private val selectionFlow = MutableStateFlow(CheckState())
+    val selectionCheck: StateFlow<CheckState> = selectionFlow
+    private var selectionJob: Job? = null
+    private var selectionKeys: Set<String> = emptySet()
+
+    /** Checks these items against each other. Calling again with the same ones (or fewer, after a delete) does nothing. */
+    fun checkSelected(items: List<MediaItem>) {
+        val keys = items.map { it.contentHash }.toSet()
+        if (keys.isEmpty() || selectionKeys.containsAll(keys)) return
+        selectionJob?.cancel()
+        selectionKeys = keys
+        selectionFlow.value = CheckState()
+        selectionJob = viewModelScope.launch {
+            selectionFlow.value = try {
+                CheckState(repository.checkSelection(items))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("DuplicatesViewModel", "Couldn't check the selection", e)
+                CheckState(error = "Couldn't check: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun closeSelectionCheck() {
+        selectionJob?.cancel()
+        selectionKeys = emptySet()
+        selectionFlow.value = CheckState()
+    }
 
     private var check: Job? = null
     private var likely: Job? = null
@@ -68,8 +105,10 @@ class DuplicatesViewModel(private val repository: GalleryRepository) : ViewModel
         likely = viewModelScope.launch {
             try {
                 repository.items.collectLatest { items ->
-                    val groups = repository.likelyDuplicates(items)
-                    mutableState.update { it.copy(likely = groups) }
+                    val groups = repository.likelyDuplicates(items) { done, total ->
+                        mutableState.update { it.copy(looking = done to total) }
+                    }
+                    mutableState.update { it.copy(likely = groups, looking = null) }
                 }
             } catch (e: CancellationException) {
                 throw e

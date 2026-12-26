@@ -208,7 +208,7 @@ private fun PhotoPane(item: MediaItem, zoom: Zoom, onZoom: (Zoom) -> Unit) {
 
 /** A still frame until tapped, then the video, muted so several can run at once. Tap again to stop. */
 @Composable
-private fun VideoPane(item: MediaItem) {
+internal fun VideoPane(item: MediaItem) {
     var playing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (playing) {

@@ -114,6 +114,14 @@ class FakeMediaStoreSource : MediaStoreSource {
         return ByteArrayInputStream(file.content)
     }
 
+    /** What each file looks like, by MediaStore id; a missing one cannot be decoded. */
+    val pictures = HashMap<Long, com.localgallery.data.Fingerprint>()
+    var examined = 0
+    override fun fingerprint(mediaStoreId: Long, isVideo: Boolean, durationMs: Long): com.localgallery.data.Fingerprint {
+        examined++
+        return pictures[mediaStoreId] ?: throw IOException("cannot decode")
+    }
+
     var originalsReadable = true
     override fun canReadOriginals() = originalsReadable
     override fun openOriginal(mediaStoreId: Long, isVideo: Boolean): InputStream = openForUpload(mediaStoreId, isVideo)

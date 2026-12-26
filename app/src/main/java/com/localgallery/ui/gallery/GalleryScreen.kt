@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.localgallery.data.MediaItem
 import com.localgallery.sync.PillKind
 import com.localgallery.sync.SyncPill
+import com.localgallery.ui.compare.CHECK_COUNT
 import com.localgallery.ui.compare.COMPARE_COUNT
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
@@ -94,6 +95,7 @@ fun GalleryScreen(
     onDeleteSelection: () -> Unit,
     onSelectionDetails: () -> Unit,
     onCompareSelection: () -> Unit,
+    onCheckDuplicates: () -> Unit,
     onRemoveDuplicates: () -> Unit,
     onDismissMessage: () -> Unit,
     onAllowAll: () -> Unit,
@@ -159,6 +161,7 @@ fun GalleryScreen(
                 onDelete = onDeleteSelection,
                 onDetails = onSelectionDetails,
                 onCompare = onCompareSelection,
+                onCheckDuplicates = onCheckDuplicates,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
             )
         }
@@ -448,6 +451,7 @@ private fun SelectionBar(
     onDelete: () -> Unit,
     onDetails: () -> Unit,
     onCompare: () -> Unit,
+    onCheckDuplicates: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val enabled = count > 0
@@ -455,6 +459,8 @@ private fun SelectionBar(
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             mode.actions.forEach { action ->
                 when (action) {
+                    SelectionActionKind.CHECK_DUPLICATES ->
+                        SelectionAction(GalleryIcons.Compare, "Check duplicates", count in CHECK_COUNT, onCheckDuplicates)
                     SelectionActionKind.COMPARE ->
                         SelectionAction(GalleryIcons.Compare, "Compare", count in COMPARE_COUNT, onCompare)
                     SelectionActionKind.SHARE -> SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)

@@ -4,6 +4,7 @@ import com.localgallery.data.local.MediaDao
 import com.localgallery.data.local.MediaEntity
 import com.localgallery.data.local.MediaMetadata
 import com.localgallery.data.local.DeleteResult
+import com.localgallery.data.local.FingerprintStore
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.data.local.MediaSyncState
 import com.localgallery.data.local.ScannedMedia
@@ -97,6 +98,7 @@ class GalleryRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val fingerprints: FingerprintStore = FingerprintStore(),
 ) {
     private val scanMutex = Mutex()
 
@@ -384,18 +386,58 @@ class GalleryRepository(
         RemovalOutcome(removed, skipped, needsApproval, failed)
     }
 
-    /** Videos with the same length and picture size: possibly the same recording. Only ever a hint for the user. */
-    suspend fun likelyDuplicates(items: List<MediaItem>): List<List<MediaItem>> = sameLengthGroups(items).flatMap { group ->
-        group.mapNotNull { item ->
-            val size = try {
-                metadata(item).let { m -> m.width?.let { w -> m.height?.let { h -> w to h } } }
-            } catch (e: java.io.IOException) {
-                null // Unreadable: it cannot be compared, so it is left out of the hint.
-            } catch (e: SecurityException) {
+    /**
+     * Videos that look the same: about the same length, then matching frames all the way through. Only ever a hint
+     * for the user, never a reason to delete anything by itself.
+     */
+    suspend fun likelyDuplicates(
+        items: List<MediaItem>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<Match<MediaItem>> = withContext(ioDispatcher) {
+        val candidates = sameLengthCandidates(items)
+        val prints = HashMap<String, Fingerprint>()
+        candidates.forEachIndexed { index, item ->
+            ensureActive()
+            onProgress(index, candidates.size)
+            fingerprint(item)?.takeIf { it.isUsable }?.let { prints[item.contentHash] = it }
+        }
+        // Candidates are in order of length, so groups cannot mix videos of clearly different lengths.
+        sortMatches(
+            matchGroups(candidates.filter { it.contentHash in prints }) { a, b ->
+                if (sameLength(a, b)) prints.getValue(a.contentHash).difference(prints.getValue(b.contentHash)) else null
+            },
+        )
+    }
+
+    /** Looks only at [items]: which of them are the same picture or recording as each other. */
+    suspend fun checkSelection(items: List<MediaItem>): SelectionCheck = withContext(ioDispatcher) {
+        val prints = HashMap<String, Fingerprint>()
+        for (item in items) {
+            ensureActive()
+            fingerprint(item)?.takeIf { it.isUsable }?.let { prints[item.contentHash] = it }
+        }
+        val judged = items.filter { it.contentHash in prints }.sortedBy { it.durationMs }
+        val groups = matchGroups(judged) { a, b ->
+            if (a.isVideo == b.isVideo && (!a.isVideo || sameLength(a, b))) {
+                prints.getValue(a.contentHash).difference(prints.getValue(b.contentHash))
+            } else {
                 null
             }
-            size?.let { it to item }
-        }.groupBy({ it.first }, { it.second }).values.filter { it.size > 1 }
+        }
+        SelectionCheck(
+            same = groups.map { group -> group.members.map { it.contentHash } },
+            unknown = items.map { it.contentHash }.filterNot { it in prints }.toSet(),
+        )
+    }
+
+    /** The stored fingerprint, or a new one. Null if the file could not be examined. */
+    private fun fingerprint(item: MediaItem): Fingerprint? = fingerprints.get(item.contentHash) ?: try {
+        mediaStore.fingerprint(item.mediaStoreId, item.isVideo, item.durationMs)
+            .also { fingerprints.put(item.contentHash, it) }
+    } catch (e: java.io.IOException) {
+        null // Reported to the user as "couldn't compare".
+    } catch (e: SecurityException) {
+        null
     }
 
     private fun MediaEntity.asUserDeleted(now: Long) = copy(
