@@ -17,7 +17,7 @@ object SyncPills {
         SyncState.NotConfigured -> SyncPill("NAS not set up", PillKind.NEUTRAL)
         SyncState.NoFoldersSelected -> SyncPill("No folders chosen to sync", PillKind.NEUTRAL)
         SyncState.Checking -> SyncPill("Checking NAS…", PillKind.BUSY, PillAction.STOP)
-        is SyncState.Syncing -> SyncPill("Syncing ${state.done} of ${state.total}", PillKind.BUSY, PillAction.STOP)
+        is SyncState.Syncing -> SyncPill("Syncing ${state.progress}", PillKind.BUSY, PillAction.STOP)
         SyncState.Offline -> SyncPill("NAS not reachable", PillKind.WARN)
         is SyncState.Paused -> SyncPill("Paused at ${state.done} of ${state.total} · continues on Wi-Fi", PillKind.WARN)
         is SyncState.Error -> SyncPill("Sync problem: ${state.message}", PillKind.ERROR)

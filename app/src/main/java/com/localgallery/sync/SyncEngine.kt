@@ -343,7 +343,10 @@ class SyncEngine(
         val lock = Any()
         var done = 0
         var uploadsHandled = 0
-        fun report(action: SyncAction) = synchronized(lock) { onProgress(SyncState.Syncing(done, actions.size, describe(action))) }
+        val inProgress = InProgress()
+        fun report(action: SyncAction) = synchronized(lock) {
+            onProgress(SyncState.Syncing(done, actions.size, describe(action), inProgress.video))
+        }
 
         suspend fun saveIndexIfDue() {
             if (run.saveDue()) run.commit()?.let { halt.compareAndSet(null, Halt.IndexNotSaved(it)) }
@@ -351,6 +354,8 @@ class SyncEngine(
 
         suspend fun step(action: SyncAction) {
             currentCoroutineContext().ensureActive()
+            val video = isVideo(action)
+            synchronized(lock) { inProgress.start(video) }
             report(action)
             try {
                 run.apply(action)
@@ -376,12 +381,14 @@ class SyncEngine(
                     halt.compareAndSet(null, Halt.ConnectionLost)
                     return
                 }
+            } finally {
+                synchronized(lock) { inProgress.finish(video) }
             }
             synchronized(lock) {
                 done++
                 if (action is SyncAction.Upload) {
                     uploadsHandled++
-                    onProgress(SyncState.Syncing(done, actions.size, describe(action)))
+                    report(action)
                 }
             }
             saveIndexIfDue()
@@ -914,6 +921,17 @@ class SyncEngine(
         is SyncAction.DeleteLocal -> action.row.displayName
         is SyncAction.TrashRemote -> action.row.displayName
         is SyncAction.Tombstone -> action.row.displayName
+    }
+
+    private fun isVideo(action: SyncAction): Boolean = when (action) {
+        is SyncAction.Upload -> action.row.isVideo
+        is SyncAction.Download -> action.item.mimeType.startsWith("video/")
+        is SyncAction.MarkSynced -> action.row.isVideo
+        is SyncAction.MoveRemote -> action.row.isVideo
+        is SyncAction.MoveLocal -> action.row.isVideo
+        is SyncAction.DeleteLocal -> action.row.isVideo
+        is SyncAction.TrashRemote -> action.row.isVideo
+        is SyncAction.Tombstone -> action.row.isVideo
     }
 
     private fun describe(action: SyncAction): String = when (action) {

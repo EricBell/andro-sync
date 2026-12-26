@@ -50,7 +50,16 @@ sealed interface SyncState {
 
     data object Checking : SyncState
 
-    data class Syncing(val done: Int, val total: Int, val step: String) : SyncState
+    /** [video] says whether a video is being worked on now, or only images; null when that is not known. */
+    data class Syncing(val done: Int, val total: Int, val step: String, val video: Boolean? = null) : SyncState {
+        /** "12 of 200 · video", as shown on the sync bar and in the notification. */
+        val progress: String
+            get() = "$done of $total" + when (video) {
+                true -> " · video"
+                false -> " · image"
+                null -> ""
+            }
+    }
 
     /** The NAS is not reachable (not on the home network). Pending changes are kept for later. */
     data object Offline : SyncState
