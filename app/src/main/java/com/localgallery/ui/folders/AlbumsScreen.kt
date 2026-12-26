@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import com.localgallery.data.Album
+import com.localgallery.data.AlbumEdits
 import com.localgallery.data.prefs.AlbumSort
 import com.localgallery.ui.gallery.MediaImage
 import com.localgallery.ui.theme.GalleryColors
@@ -66,6 +67,8 @@ fun AlbumsScreen(
     columns: Int,
     bottomInset: Dp,
     onOpenAlbum: (Album) -> Unit,
+    onNewAlbum: () -> Unit,
+    onAlbumAction: (Album, AlbumAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val sorted = remember(albums, sort) { sortAlbums(albums, sort) }
@@ -88,6 +91,7 @@ fun AlbumsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Albums", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = onNewAlbum) { Text("New album") }
             SortMenu(sort, onSortChange)
         }
         OutlinedTextField(
@@ -138,11 +142,42 @@ fun AlbumsScreen(
                                 modifier = Modifier.aspectRatio(1f).clip(shape),
                             )
                         }
-                        Text(album.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
-                        parents[album.relativePath]?.let { Text(it, fontSize = 13.sp, color = GalleryColors.Dim) }
-                        Text("${album.itemCount}", fontSize = 13.sp, color = GalleryColors.Dim)
+                        Row(verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f).padding(top = 8.dp)) {
+                                Text(album.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                parents[album.relativePath]?.let { Text(it, fontSize = 13.sp, color = GalleryColors.Dim) }
+                                Text("${album.itemCount}", fontSize = 13.sp, color = GalleryColors.Dim)
+                            }
+                            AlbumMenu(album) { onAlbumAction(album, it) }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+enum class AlbumAction(val label: String) { RENAME("Rename"), MOVE("Move"), DELETE("Delete") }
+
+/** The ⋮ on an album. Android's top folders offer nothing; folders outside them can only be deleted. */
+@Composable
+private fun AlbumMenu(album: Album, onAction: (AlbumAction) -> Unit) {
+    val actions = AlbumAction.entries.filter {
+        if (it == AlbumAction.DELETE) AlbumEdits.canDelete(album.relativePath) else AlbumEdits.canRename(album.relativePath)
+    }
+    if (actions.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Text("⋮", fontSize = 20.sp) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            actions.forEach { action ->
+                DropdownMenuItem(
+                    text = { Text(action.label) },
+                    onClick = {
+                        open = false
+                        onAction(action)
+                    },
+                )
             }
         }
     }

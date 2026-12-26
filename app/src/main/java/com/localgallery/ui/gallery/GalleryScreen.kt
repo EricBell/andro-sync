@@ -105,6 +105,9 @@ fun GalleryScreen(
     onStopSync: () -> Unit,
     onResumeSync: () -> Unit,
     onReviewMoves: () -> Unit,
+    /** Name of the album being made while photos are chosen for it, otherwise null. */
+    newAlbumName: String?,
+    onCreateAlbum: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxSize().background(Color.Black)) {
@@ -158,7 +161,15 @@ fun GalleryScreen(
             }
         }
 
-        if (state.selecting) {
+        if (state.selecting && newAlbumName != null) {
+            NewAlbumBar(
+                newAlbumName,
+                state.selection.size,
+                onCreateAlbum,
+                onExitSelection,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp),
+            )
+        } else if (state.selecting) {
             SelectionBar(
                 mode = mode,
                 count = state.selection.size,
@@ -457,6 +468,18 @@ private fun MessageBanner(message: String, onDismiss: () -> Unit) {
         Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(message, fontSize = 13.sp, color = GalleryColors.Warn, modifier = Modifier.weight(1f))
             TextButton(onClick = onDismiss) { Text("Dismiss") }
+        }
+    }
+}
+
+/** Takes the selection bar's place while the user is choosing photos for a new album. */
+@Composable
+private fun NewAlbumBar(name: String, count: Int, onCreate: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Choose photos for \"$name\"", fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = onCreate, enabled = count > 0) { Text("Move here") }
         }
     }
 }

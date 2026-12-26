@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
             (application as LocalGalleryApp).container.repository,
             (application as LocalGalleryApp).container.syncController,
             (application as LocalGalleryApp).container.viewPrefsStore,
+            (application as LocalGalleryApp).container.albumEditor,
         )
     }
 

@@ -280,6 +280,12 @@ class GalleryRepository(
         rows.size
     }
 
+    /** True while the folder [prefix] still holds files, or deletes from it that the NAS has not heard of. */
+    suspend fun stillUses(prefix: String): Boolean = dao.getAll().any {
+        it.relativePath.startsWith(prefix) &&
+            (it.syncState == MediaSyncState.PENDING_DELETE || it.mediaStoreId != null && !it.syncState.isDeleted)
+    }
+
     /**
      * Moves items into [targetPath] (such as `Pictures/Trips/`) by changing their `MediaStore` location. The bytes
      * are never touched, so sync only tells the NAS to `MOVE` the file. A name already used in the target folder

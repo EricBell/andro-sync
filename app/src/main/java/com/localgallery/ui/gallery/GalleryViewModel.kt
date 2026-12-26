@@ -6,6 +6,7 @@ import java.io.IOException
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.localgallery.data.Album
+import com.localgallery.data.AlbumEditor
 import com.localgallery.data.prefs.AlbumSort
 import com.localgallery.data.prefs.ViewPrefsStore
 import com.localgallery.data.GalleryRepository
@@ -63,6 +64,7 @@ class GalleryViewModel(
     private val repository: GalleryRepository,
     private val sync: SyncController,
     private val viewPrefs: ViewPrefsStore,
+    private val albumEditor: AlbumEditor,
 ) : ViewModel() {
 
     /** The order of the Albums tab, remembered between runs. */
@@ -400,6 +402,41 @@ class GalleryViewModel(
         }
     }.trim().ifEmpty { "Nothing to move." }
 
+    private val newAlbumFlow = MutableStateFlow<String?>(null)
+
+    /** The album being made: its path, while the user is choosing photos for it. */
+    val newAlbum: StateFlow<String?> = newAlbumFlow
+
+    fun startNewAlbum(path: String) {
+        selectFolder(null)
+        startSelecting()
+        newAlbumFlow.value = path
+    }
+
+    fun createAlbum() {
+        val path = newAlbumFlow.value ?: return
+        val hashes = selection.value
+        if (hashes.isEmpty()) return
+        exitSelection()
+        editAlbum { albumEditor.create(path, hashes) }
+    }
+
+    /** Renames or moves an album with everything under it. */
+    fun moveAlbum(from: String, to: String) = editAlbum { albumEditor.move(from, to) }
+
+    private fun editAlbum(edit: suspend () -> MoveOutcome) {
+        viewModelScope.launch {
+            try {
+                val outcome = edit()
+                reportEdit(moveSummary(outcome), changed = outcome.moved > 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = "Couldn't change the album: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
     /** Re-reads the device only (used for device-change notifications and when access changes). */
     fun refresh() {
         if (refreshing.value) return
@@ -453,6 +490,7 @@ class GalleryViewModel(
     }
 
     fun exitSelection() {
+        newAlbumFlow.value = null
         selecting.value = false
         selection.value = emptySet()
     }
@@ -486,9 +524,10 @@ class GalleryViewModel(
         private val repository: GalleryRepository,
         private val sync: SyncController,
         private val viewPrefs: ViewPrefsStore,
+        private val albumEditor: AlbumEditor,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(repository, sync, viewPrefs) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(repository, sync, viewPrefs, albumEditor) as T
     }
 
     private companion object {
