@@ -7,6 +7,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.localgallery.data.NasRepository
 import com.localgallery.data.prefs.KeystoreSecretCipher
 import com.localgallery.data.prefs.NasSettingsStore
+import com.localgallery.data.prefs.ViewPrefsStore
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.local.ContentResolverMediaStoreSource
 import com.localgallery.data.local.GalleryDatabase
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 private val Context.nasDataStore: DataStore<Preferences> by preferencesDataStore(name = "nas_settings")
+private val Context.viewDataStore: DataStore<Preferences> by preferencesDataStore(name = "view_settings")
 
 /** Manual dependency graph (CLAUDE.md: keep it simple unless Hilt is already configured). */
 class AppContainer(context: Context) {
@@ -38,6 +40,7 @@ class AppContainer(context: Context) {
     }
 
     val nasSettingsStore: NasSettingsStore by lazy { NasSettingsStore(appContext.nasDataStore, KeystoreSecretCipher()) }
+    val viewPrefsStore: ViewPrefsStore by lazy { ViewPrefsStore(appContext.viewDataStore) }
     val nasRepository: NasRepository by lazy { NasRepository(nasSettingsStore) }
 
     val syncLog: SyncLog by lazy { SyncLog(file = java.io.File(appContext.filesDir, "sync-log.txt")) }

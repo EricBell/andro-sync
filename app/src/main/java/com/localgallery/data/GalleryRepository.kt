@@ -43,6 +43,8 @@ data class Album(
     val name: String,
     val itemCount: Int,
     val cover: MediaItem,
+    /** Android has no dependable folder creation date, so this is when the oldest item in it was taken. */
+    val createdMillis: Long = cover.dateTakenMillis,
 )
 
 /** Outcome of one local scan, for logging and UI messages. */
@@ -366,7 +368,7 @@ class GalleryRepository(
         items.groupBy { it.relativePath }
             .map { (path, list) ->
                 // `items` is newest-first, so the first element is the cover.
-                Album(path, folderNameOf(path), list.size, list.first())
+                Album(path, folderNameOf(path), list.size, list.first(), list.last().dateTakenMillis)
             }
             .sortedByDescending { it.cover.dateTakenMillis }
 

@@ -434,6 +434,7 @@ class GalleryRepositoryTest {
         assertEquals(listOf("Camera", "Screenshots"), albums.map { it.name })
         assertEquals(2, albums.first().itemCount)
         assertEquals("new.jpg", albums.first().cover.displayName)
+        assertEquals(repo.items.first().filter { it.relativePath == albums.first().relativePath }.minOf { it.dateTakenMillis }, albums.first().createdMillis)
         assertNotNull(albums.single { it.name == "Screenshots" })
     }
 

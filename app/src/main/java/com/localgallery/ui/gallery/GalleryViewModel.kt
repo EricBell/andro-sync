@@ -6,6 +6,8 @@ import java.io.IOException
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.localgallery.data.Album
+import com.localgallery.data.prefs.AlbumSort
+import com.localgallery.data.prefs.ViewPrefsStore
 import com.localgallery.data.GalleryRepository
 import com.localgallery.data.DeleteOutcome
 import com.localgallery.data.MediaItem
@@ -60,7 +62,16 @@ data class GalleryUiState(
 class GalleryViewModel(
     private val repository: GalleryRepository,
     private val sync: SyncController,
+    private val viewPrefs: ViewPrefsStore,
 ) : ViewModel() {
+
+    /** The order of the Albums tab, remembered between runs. */
+    val albumSort: StateFlow<AlbumSort> =
+        viewPrefs.albumSort.stateIn(viewModelScope, SharingStarted.Eagerly, AlbumSort.NAME)
+
+    fun setAlbumSort(sort: AlbumSort) {
+        viewModelScope.launch { viewPrefs.setAlbumSort(sort) }
+    }
 
     /** NAS sync progress and results; the shell shows the delete confirmation from this. */
     val syncState: StateFlow<SyncState> = sync.state
@@ -444,9 +455,13 @@ class GalleryViewModel(
         else -> null
     }
 
-    class Factory(private val repository: GalleryRepository, private val sync: SyncController) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: GalleryRepository,
+        private val sync: SyncController,
+        private val viewPrefs: ViewPrefsStore,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(repository, sync) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(repository, sync, viewPrefs) as T
     }
 
     private companion object {

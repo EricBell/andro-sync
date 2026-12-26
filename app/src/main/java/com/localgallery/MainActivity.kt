@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
         GalleryViewModel.Factory(
             (application as LocalGalleryApp).container.repository,
             (application as LocalGalleryApp).container.syncController,
+            (application as LocalGalleryApp).container.viewPrefsStore,
         )
     }
 
