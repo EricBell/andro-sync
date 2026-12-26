@@ -9,9 +9,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,6 +76,8 @@ import com.localgallery.sync.PillAction
 @Composable
 fun GalleryScreen(
     state: GalleryUiState,
+    mode: GalleryMode,
+    onModeChange: (GalleryMode) -> Unit,
     columns: Int,
     bottomInset: Dp,
     onRefresh: () -> Unit,
@@ -99,13 +103,15 @@ fun GalleryScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             if (state.selecting) {
                 SelectionTopBar(
+                    mode = mode,
+                    onModeChange = onModeChange,
                     count = state.selection.size,
                     allSelected = state.selection.size == state.visibleItems.size && state.visibleItems.isNotEmpty(),
                     onClose = onExitSelection,
                     onToggleAll = onSelectAll,
                 )
             } else {
-                TopBar(onStartSelecting = onStartSelecting, onRefresh = onRefresh)
+                TopBar(mode, onModeChange, onStartSelecting = onStartSelecting, onRefresh = onRefresh)
                 if (state.folders.size > 1) {
                     FolderChips(state, onSelectFolder)
                 }
@@ -143,6 +149,7 @@ fun GalleryScreen(
 
         if (state.selecting) {
             SelectionBar(
+                mode = mode,
                 enabled = state.selection.isNotEmpty(),
                 onShare = onShareSelection,
                 onMove = onMoveSelection,
@@ -246,13 +253,19 @@ private fun GridThumb(
 }
 
 @Composable
-private fun TopBar(onStartSelecting: () -> Unit, onRefresh: () -> Unit) {
+private fun TopBar(
+    mode: GalleryMode,
+    onModeChange: (GalleryMode) -> Unit,
+    onStartSelecting: () -> Unit,
+    onRefresh: () -> Unit,
+) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        ModeMenu(mode, onModeChange)
+        Spacer(Modifier.weight(1f))
         Box {
             IconButton(onClick = { menuOpen = true }) {
                 Icon(GalleryIcons.More, contentDescription = "More options", modifier = Modifier.size(28.dp))
@@ -266,21 +279,65 @@ private fun TopBar(onStartSelecting: () -> Unit, onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun SelectionTopBar(count: Int, allSelected: Boolean, onClose: () -> Unit, onToggleAll: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onClose) {
-            Icon(GalleryIcons.Close, contentDescription = "Cancel selection", modifier = Modifier.size(28.dp))
+private fun ModeMenu(mode: GalleryMode, onModeChange: (GalleryMode) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(mode.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Icon(GalleryIcons.DropDown, contentDescription = "Change mode")
         }
-        Text(
-            text = if (count == 0) "Select items" else "$count selected",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f).padding(start = 4.dp),
-        )
-        TextButton(onClick = onToggleAll) { Text(if (allSelected) "Deselect all" else "Select all") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            GalleryMode.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    trailingIcon = if (option == mode) {
+                        { Icon(GalleryIcons.Check, contentDescription = "Selected") }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        open = false
+                        onModeChange(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionTopBar(
+    mode: GalleryMode,
+    onModeChange: (GalleryMode) -> Unit,
+    count: Int,
+    allSelected: Boolean,
+    onClose: () -> Unit,
+    onToggleAll: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // A phone has no room for the word next to the mode and both buttons, so it shows just the number.
+        val narrow = maxWidth < 480.dp
+        Row(
+            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(GalleryIcons.Close, contentDescription = "Cancel selection", modifier = Modifier.size(28.dp))
+            }
+            ModeMenu(mode, onModeChange)
+            Text(
+                text = when {
+                    narrow -> "$count"
+                    count == 0 -> "Select items"
+                    else -> "$count selected"
+                },
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.weight(1f).padding(start = 4.dp),
+            )
+            TextButton(onClick = onToggleAll) { Text(if (allSelected) "Deselect all" else "Select all") }
+        }
     }
 }
 
@@ -376,6 +433,7 @@ private fun MessageBanner(message: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun SelectionBar(
+    mode: GalleryMode,
     enabled: Boolean,
     onShare: () -> Unit,
     onMove: () -> Unit,
@@ -385,10 +443,14 @@ private fun SelectionBar(
 ) {
     Surface(shape = RoundedCornerShape(36.dp), color = GalleryColors.Pill, modifier = modifier) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)
-            SelectionAction(GalleryIcons.Folder, "Move", enabled, onMove)
-            SelectionAction(GalleryIcons.Delete, "Delete", enabled, onDelete)
-            SelectionAction(GalleryIcons.Info, "Details", enabled, onDetails)
+            mode.actions.forEach { action ->
+                when (action) {
+                    SelectionActionKind.SHARE -> SelectionAction(GalleryIcons.Share, "Share", enabled, onShare)
+                    SelectionActionKind.MOVE -> SelectionAction(GalleryIcons.Folder, "Move", enabled, onMove)
+                    SelectionActionKind.DELETE -> SelectionAction(GalleryIcons.Delete, "Delete", enabled, onDelete)
+                    SelectionActionKind.DETAILS -> SelectionAction(GalleryIcons.Info, "Details", enabled, onDetails)
+                }
+            }
         }
     }
 }

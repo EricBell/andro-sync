@@ -69,6 +69,15 @@ class GalleryViewModel(
     val albumSort: StateFlow<AlbumSort> =
         viewPrefs.albumSort.stateIn(viewModelScope, SharingStarted.Eagerly, AlbumSort.NAME)
 
+    private val modeFlow = MutableStateFlow(GalleryMode.MANAGE)
+
+    /** The Pictures tab's mode. Deliberately not saved, so every start of the app is in Manage. */
+    val mode: StateFlow<GalleryMode> = modeFlow
+
+    fun setMode(mode: GalleryMode) {
+        modeFlow.value = mode
+    }
+
     fun setAlbumSort(sort: AlbumSort) {
         viewModelScope.launch { viewPrefs.setAlbumSort(sort) }
     }
