@@ -1,4 +1,4 @@
-# andro-sync — Android Gallery (Local‑First, WebDAV‑backed)
+# Syncing-Gallery — Android Gallery (Local‑First, WebDAV‑backed)
 
 **Goal:** A native Android gallery app (Kotlin + Jetpack Compose) that keeps full local copies of photos/videos on each device and syncs changes with a home NAS accessed via WebDAV.
 
@@ -16,7 +16,7 @@
 
 ## Project Structure
 ```
-andro-sync/
+Syncing-Gallery/
 ├─ CLAUDE.md          ← Architectural guardrails, package layout, sync rules, milestones.
 ├─ README.md          ← This file.
 ├─ spec.md            ← Original spec (not used by Claude but kept for reference).
@@ -73,9 +73,9 @@ If you get `000` or a timeout, troubleshoot:
 1. **Clone / open the repo**
    ```bash
    git clone <repo-url>
-   cd andro-sync
+   cd Syncing-Gallery
    ```
-   Or open the `andro-sync` folder directly in Android Studio (`File → Open`).
+   Or open the `Syncing-Gallery` folder directly in Android Studio (`File → Open`).
 
 2. **Sync Gradle files** – Android Studio will automatically resolve dependencies the first time you build.
 
