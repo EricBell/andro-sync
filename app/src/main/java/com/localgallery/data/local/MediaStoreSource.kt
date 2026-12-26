@@ -1,16 +1,21 @@
 package com.localgallery.data.local
 
+import android.Manifest
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
-import android.content.IntentSender
 import android.content.Context
+import android.content.IntentSender
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.database.Cursor
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
 import com.localgallery.sync.RandomAccessSource
 import java.io.FileInputStream
 import java.io.IOException
@@ -39,6 +44,21 @@ data class ScannedMedia(
     val isVideo: Boolean,
 )
 
+/** Details read from inside a file, for the Details sheet. A field is null when the file does not record it. */
+data class MediaMetadata(
+    /** As displayed, that is after applying the file's rotation. */
+    val width: Int? = null,
+    val height: Int? = null,
+    val cameraMake: String? = null,
+    val cameraModel: String? = null,
+    val aperture: Double? = null,
+    val exposureSeconds: Double? = null,
+    val iso: Int? = null,
+    val focalLengthMm: Double? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+)
+
 /** What happened when asked to delete a local file. */
 sealed interface DeleteResult {
     data object Deleted : DeleteResult
@@ -65,6 +85,9 @@ interface MediaStoreSource {
 
     /** Opens the file for hashing. Caller must close it. Throws [IOException] if it vanished or is unreadable. */
     fun openForHashing(mediaStoreId: Long, isVideo: Boolean): RandomAccessSource
+
+    /** Reads the file's own metadata (EXIF, video header). Throws [IOException] if the file is unreadable. */
+    suspend fun readMetadata(mediaStoreId: Long, isVideo: Boolean): MediaMetadata
 
     /** Emits whenever the system media index changes (photo taken, file added/removed/moved). */
     fun changes(): Flow<Unit>
@@ -99,12 +122,80 @@ interface MediaStoreSource {
     fun deleteRequest(items: List<Pair<Long, Boolean>>): IntentSender?
 }
 
+private val ISO_6709 = Regex("""^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""")
+
+/** Latitude and longitude from a video's location text such as `+37.4220-122.0840/`, or null. */
+fun parseIso6709(text: String?): Pair<Double, Double>? {
+    val match = ISO_6709.find(text?.trim() ?: return null) ?: return null
+    val (latitude, longitude) = match.destructured
+    return latitude.toDouble() to longitude.toDouble()
+}
+
 class ContentResolverMediaStoreSource(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : MediaStoreSource {
 
-    private val resolver: ContentResolver = context.applicationContext.contentResolver
+    private val appContext: Context = context.applicationContext
+    private val resolver: ContentResolver = appContext.contentResolver
+
+    override suspend fun readMetadata(mediaStoreId: Long, isVideo: Boolean): MediaMetadata = withContext(ioDispatcher) {
+        val uri = originalUri(typedUri(mediaStoreId, isVideo))
+        try {
+            if (isVideo) readVideoMetadata(uri) else readImageMetadata(uri)
+        } catch (e: RuntimeException) {
+            // Both MediaMetadataRetriever and the resolver report unreadable files with runtime exceptions.
+            throw IOException(e.message ?: e.javaClass.simpleName, e)
+        }
+    }
+
+    /** Android blanks the location in a file unless the original is asked for, which needs its own permission. */
+    private fun originalUri(uri: Uri): Uri =
+        if (appContext.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            MediaStore.setRequireOriginal(uri)
+        } else {
+            uri
+        }
+
+    private fun open(uri: Uri): InputStream = resolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
+
+    private fun readImageMetadata(uri: Uri): MediaMetadata {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
+        val exif = open(uri).use { ExifInterface(it) }
+        val sideways = exif.rotationDegrees % 180 != 0
+        val width = bounds.outWidth.takeIf { it > 0 }
+        val height = bounds.outHeight.takeIf { it > 0 }
+        val position = exif.latLong
+        fun number(tag: String) = exif.getAttributeDouble(tag, 0.0).takeIf { it > 0 }
+        return MediaMetadata(
+            width = if (sideways) height else width,
+            height = if (sideways) width else height,
+            cameraMake = exif.getAttribute(ExifInterface.TAG_MAKE),
+            cameraModel = exif.getAttribute(ExifInterface.TAG_MODEL),
+            aperture = number(ExifInterface.TAG_F_NUMBER),
+            exposureSeconds = number(ExifInterface.TAG_EXPOSURE_TIME),
+            iso = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0).takeIf { it > 0 },
+            focalLengthMm = number(ExifInterface.TAG_FOCAL_LENGTH),
+            latitude = position?.get(0),
+            longitude = position?.get(1),
+        )
+    }
+
+    private fun readVideoMetadata(uri: Uri): MediaMetadata = MediaMetadataRetriever().use { retriever ->
+        retriever.setDataSource(appContext, uri)
+        fun int(key: Int) = retriever.extractMetadata(key)?.toIntOrNull()
+        val width = int(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+        val height = int(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+        val sideways = (int(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) ?: 0) % 180 != 0
+        val position = parseIso6709(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION))
+        MediaMetadata(
+            width = if (sideways) height else width,
+            height = if (sideways) width else height,
+            latitude = position?.first,
+            longitude = position?.second,
+        )
+    }
 
     override suspend fun queryAll(): List<ScannedMedia> = query(onlyId = null)
 

@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.LifecycleStartEffect
+import com.localgallery.ui.details.DetailsSheet
+import com.localgallery.data.MediaItem
 import com.localgallery.sync.SyncState
 import com.localgallery.ui.sync.DeleteConfirmationDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -103,6 +105,7 @@ fun GalleryApp(
     var showDeleted by rememberSaveable { mutableStateOf(false) }
     var showLog by rememberSaveable { mutableStateOf(false) }
     val logEntries by viewModel.logEntries.collectAsStateWithLifecycle()
+    var selectionDetails by remember { mutableStateOf<List<MediaItem>?>(null) }
     var pendingEdit by remember { mutableStateOf<PendingEdit?>(null) }
     var showFolders by rememberSaveable { mutableStateOf(false) }
     val folderOptions by folderViewModel.options.collectAsStateWithLifecycle()
@@ -226,6 +229,7 @@ fun GalleryApp(
                         },
                         onMoveSelection = { pendingEdit = PendingEdit(move = true, hashes = state.selection, fromViewer = false) },
                         onDeleteSelection = { pendingEdit = PendingEdit(move = false, hashes = state.selection, fromViewer = false) },
+                        onSelectionDetails = { selectionDetails = visible.filter { it.contentHash in state.selection } },
                         onDismissMessage = viewModel::dismissMessage,
                         onAllowAll = onOpenAppSettings,
                         onOpenSyncLog = { showLog = true },
@@ -320,9 +324,12 @@ fun GalleryApp(
                 onClose = { viewerHash = null },
                 onDelete = { pendingEdit = PendingEdit(move = false, hashes = setOf(it.contentHash), fromViewer = true) },
                 onMove = { pendingEdit = PendingEdit(move = true, hashes = setOf(it.contentHash), fromViewer = true) },
+                loadMetadata = viewModel::metadata,
             )
         }
     }
+
+    selectionDetails?.let { DetailsSheet(it, viewModel::metadata, onDismiss = { selectionDetails = null }) }
 
     pendingEdit?.let { edit ->
         if (edit.move) {

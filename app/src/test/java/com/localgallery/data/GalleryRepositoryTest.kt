@@ -3,6 +3,7 @@ package com.localgallery.data
 import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaDao
 import com.localgallery.data.local.MediaEntity
+import com.localgallery.data.local.MediaMetadata
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.data.local.MediaSyncState
 import com.localgallery.data.local.ScannedMedia
@@ -94,6 +95,8 @@ class FakeMediaStoreSource : MediaStoreSource {
     override suspend fun queryAll() = files.map { it.toScanned() }
     override fun uriFor(mediaStoreId: Long, isVideo: Boolean) = "content://fake/${if (isVideo) "v" else "i"}/$mediaStoreId"
     override fun changes(): Flow<Unit> = emptyFlow()
+
+    override suspend fun readMetadata(mediaStoreId: Long, isVideo: Boolean) = MediaMetadata()
 
     /** Runs before every read for hashing, e.g. to keep changing a file. */
     var beforeHashing: (() -> Unit)? = null

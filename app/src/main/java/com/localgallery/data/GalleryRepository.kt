@@ -2,6 +2,7 @@ package com.localgallery.data
 
 import com.localgallery.data.local.MediaDao
 import com.localgallery.data.local.MediaEntity
+import com.localgallery.data.local.MediaMetadata
 import com.localgallery.data.local.DeleteResult
 import com.localgallery.data.local.MediaStoreSource
 import com.localgallery.data.local.MediaSyncState
@@ -102,6 +103,9 @@ class GalleryRepository(
     }
 
     val albums: Flow<List<Album>> = items.map { list -> withContext(defaultDispatcher) { buildAlbums(list) } }
+
+    /** What the file itself records. Throws [java.io.IOException] if it cannot be read. */
+    suspend fun metadata(item: MediaItem): MediaMetadata = mediaStore.readMetadata(item.mediaStoreId, item.isVideo)
 
     /** Emits when the system media index changes. Callers should debounce and then [refresh]. */
     fun deviceChanges(): Flow<Unit> = mediaStore.changes()
