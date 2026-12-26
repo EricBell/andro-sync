@@ -1,8 +1,6 @@
 package com.localgallery.ui.navigation
 
-import kotlinx.coroutines.delay
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,8 +87,6 @@ import com.localgallery.ui.settings.SettingsViewModel
 import com.localgallery.ui.theme.GalleryColors
 import com.localgallery.ui.theme.GalleryIcons
 import com.localgallery.ui.viewer.ViewerScreen
-
-private const val MOVE_NOTICE_MS = 10_000L
 
 /** A delete or move the user started and has not confirmed yet. [fromViewer] means it is for the open photo. */
 private data class PendingEdit(
@@ -532,14 +528,17 @@ fun GalleryApp(
         )
     }
 
-    // Over everything, the viewer included, so Undo is always in reach.
+    // At the bottom, by the buttons that made the move, and over the viewer too. It stays until dismissed or
+    // replaced by the next move, so Undo is never lost to a timer.
     moveNotice?.let { notice ->
-        LaunchedEffect(notice) {
-            delay(MOVE_NOTICE_MS)
-            viewModel.dismissMoveNotice()
+        // Sits above whatever else is at the bottom right now.
+        val lift = when {
+            viewerHash != null -> systemBottom + 200.dp
+            tab == Tab.Pictures && state.selecting -> systemBottom + 160.dp
+            else -> bottomInset
         }
-        Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 64.dp, start = 16.dp, end = 16.dp)) {
-            Surface(shape = RoundedCornerShape(20.dp), color = GalleryColors.CardHigh, modifier = Modifier.align(Alignment.TopCenter)) {
+        Box(Modifier.fillMaxSize().padding(bottom = lift, start = 16.dp, end = 16.dp)) {
+            Surface(shape = RoundedCornerShape(20.dp), color = GalleryColors.CardHigh, modifier = Modifier.align(Alignment.BottomCenter)) {
                 Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(notice.text, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false).padding(vertical = 8.dp))
                     if (notice.move != null) TextButton(onClick = viewModel::undoMove) { Text("Undo") }
